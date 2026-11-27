@@ -65,11 +65,23 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
 <p>Focus the map, then use WASD or the arrow keys to move. Press E to use a nearby console.</p>
 <div class="actions">
   <button id="use-console" type="button" disabled>Use console (E)</button>
+  <button id="use-repair" type="button" hidden disabled>Hold to repair (E)</button>
+  <button id="open-sabotage" type="button" class="secondary" hidden disabled>Sabotage (Shift+S)</button>
   <button id="call-emergency" class="secondary" type="button" disabled>Call emergency meeting</button>
   <button id="report-body" class="secondary" type="button" hidden disabled>Report body</button>
 </div>
 <p id="map-meeting-status" role="status"></p>
 <p id="console-status" role="status"></p>
+<p id="sabotage-warning" role="status"></p>
+<p id="crisis-timer" role="timer"></p>
+<progress id="repair-progress" max="1" aria-label="Repair progress" hidden></progress>
+<p id="sabotage-status" role="status"></p>
+<dialog id="sabotage-menu" aria-labelledby="sabotage-title">
+  <div class="gameplay-header"><h3 id="sabotage-title">Sabotage</h3>
+    <form method="dialog"><button type="submit" class="secondary">Close</button></form></div>
+  <label>Room to lock <select id="sabotage-room"></select></label>
+  <div class="actions"></div>
+</dialog>
 <ul id="console-tasks" aria-label="Your tasks"></ul>
 <dialog id="console-game" aria-labelledby="console-title">
   <div class="gameplay-header"><h3 id="console-title"></h3>
