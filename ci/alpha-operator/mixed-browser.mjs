@@ -1,5 +1,7 @@
 /** Exercise stock, installed HWC through the operator UI and its restricted own-role read. */
-import {readFileSync, writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {closeSync, openSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
@@ -16,6 +18,25 @@ const report = {suite: 'mixed-desktop', status: 'INCOMPLETE', stages: {}};
 let reportPath;
 let stage = 'CONFIGURATION';
 const browsers = [];
+let relayProcess;
+
+async function stopFixtureRelay() {
+  if (!relayProcess || relayProcess.exitCode !== null || relayProcess.signalCode !== null) return;
+  const stopped = once(relayProcess, 'exit');
+  relayProcess.kill();
+  await stopped;
+}
+
+async function startFixtureRelay(config) {
+  const {script, port, log} = config.fixtureRelay;
+  const fd = openSync(log, 'a', 0o600);
+  try {
+    relayProcess = spawn(process.execPath, [script, config.frontend, String(port), '33555', config.fixtureAdmissionDb], {
+      env: {...process.env, IMPOSTER_FIXTURE_AUDIT: '1'}, stdio: ['ignore', fd, fd],
+    });
+  } finally { closeSync(fd); }
+  await until(async () => (await fetch('http://127.0.0.1:' + port)).status === 404, 25000);
+}
 
 function requireCheck(valid, code = stage) {
   if (!valid) throw new AcceptanceFailure(code);
@@ -416,23 +437,23 @@ async function main(config, command) {
   }
   requireCheck(['preflight', 'round'].includes(command));
   const fixture = config.mode === 'fixture';
-  const profileLabels = fixture
-    ? ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'] : labels;
+  if (fixture) await step('NATIVE_MOVEMENT_RELAY_READY', () => startFixtureRelay(config));
+  const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
   await step('EXTENSIONS_LOADED', async () => {
     browsers.push(await launchChromium(config, config.profiles[0]));
     browsers.push(await launchChromium(config, config.profiles[1]));
-    if (fixture) browsers.push(await launchChromium(config, config.profiles[2]));
-    browsers.push(await launchFirefox(config, config.profiles[fixture ? 3 : 2]));
+    browsers.push(await launchChromium(config, config.profiles[2]));
+    browsers.push(await launchFirefox(config, config.profiles[3]));
   });
   let preinstalled;
   if (config.mode === 'operator') {
     preinstalled = await step('EXISTING_OPERATOR_HAPP_AND_BOUND_HOST', async () => {
       const expected = await Promise.all(browsers.map(async (browser, index) => {
-        await openSetup(browser, labels[index]);
-        return preinstalledAgent(browser, labels[index], config.dna);
+        await openSetup(browser, profileLabels[index]);
+        return preinstalledAgent(browser, profileLabels[index], config.dna);
       }));
       requireCheck(expected[0] === config.host, 'HOST_PROFILE_DOES_NOT_MATCH_DEPLOYMENT');
-      requireCheck(new Set(expected).size === 3, 'OPERATOR_PROFILE_IDENTITIES_NOT_DISTINCT');
+      requireCheck(new Set(expected).size === 4, 'OPERATOR_PROFILE_IDENTITIES_NOT_DISTINCT');
       return expected;
     });
     await step('OPERATOR_GATEWAY_ADMISSION', () => checkOperatorAdmission(config.admissionDb, preinstalled));
@@ -459,7 +480,7 @@ async function main(config, command) {
   await step('EXACT_HAPP_INSTALLED', async () => {
     await waitForInstalled(browsers, config, agents);
   });
-  await step(fixture ? 'FOUR_AUTHENTICATED_GATEWAY_SESSIONS' : 'THREE_AUTHENTICATED_GATEWAY_SESSIONS', async () => {
+  await step(fixture ? 'FOUR_AUTHENTICATED_GATEWAY_SESSIONS' : 'FOUR_OPERATOR_GATEWAY_SESSIONS', async () => {
     await Promise.all(browsers.map(browser => until(() => session(browser, config.gateway), 90000)));
   });
   if (config.mode === 'fixture') {
@@ -475,23 +496,38 @@ async function main(config, command) {
     });
   } else {
     await step('OPERATOR_UNUSED_HOST_BOUND_DEPLOYMENT', async () => {
+      const selections = await Promise.all(browsers.map(browser => game(browser, 'get_selected_browser_lobby')));
+      requireCheck(selections.every(selected => selected === null), 'OPERATOR_LOBBY_ALREADY_EXISTS');
       const states = await Promise.all(browsers.map(browser => game(browser, 'get_game_state')));
       states.forEach((state, index) => checkUnusedOperatorGame(state, agents[index]));
     });
   }
-  if (command === 'round' && fixture) {
+  if (command === 'round') {
     await acceptRepeatableBrowserLobbies({
       agents, browsers, dna: config.dna, step, until,
+      interruptRelay: fixture ? async observeOutage => {
+        await stopFixtureRelay();
+        await observeOutage();
+        await startFixtureRelay(config);
+      } : null,
       async restart(index, label) {
-        await browsers[index].close();
-        const browser = await launchChromium(config, config.profiles[index]);
+        const previous = browsers[index];
+        await previous.close();
+        if (index === 3) {
+          await until(async () => {
+            try { process.kill(previous.processId, 0); return false; }
+            catch (error) { return error.code === 'ESRCH'; }
+          }, 15000);
+        }
+        const browser = await (index === 3 ? launchFirefox : launchChromium)(config, config.profiles[index]);
         browsers[index] = browser;
+        if (index === 3) requireCheck(browser.processId !== previous.processId, 'FIREFOX_PROCESS_NOT_REPLACED');
         requireCheck(await setup(browser, label) === agents[index], label + '_LAIR_IDENTITY_CHANGED');
         requireCheck(await installed(browser, config.dna, agents[index]), label + '_INSTALLED_DNA_CHANGED');
         await until(() => session(browser, config.gateway), 90000);
         await browser.navigate('/browser-demo.html');
       },
-      async reconnect(index, label, whileDisconnected) {
+      reconnect: !fixture ? null : async (index, label, whileDisconnected) => {
         await allow(config, 'DELETE', agents[index]);
         await until(async () => !await session(browsers[index], config.gateway), 40000);
         await whileDisconnected();
@@ -500,7 +536,7 @@ async function main(config, command) {
         requireCheck(await installed(browsers[index], config.dna, agents[index]), label + '_INSTALLED_DNA_CHANGED');
       },
     });
-  } else if (command === 'round') await round(config, agents);
+  }
   report.status = command === 'round'
     ? fixture ? 'REPEATABLE_ROUNDS_VERIFIED' : 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
@@ -519,6 +555,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(report.failure + '=FAIL');
     process.exitCode = 1;
   } finally {
+    await stopFixtureRelay();
     const closed = await Promise.allSettled(browsers.map(browser => browser.close()));
     if (report.mode === 'operator' && !process.exitCode && closed.some(result => result.status === 'rejected')) {
       report.status = 'FAILED';
