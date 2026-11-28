@@ -97,7 +97,7 @@ export class BrowserMovement {
       if (Array.isArray(packet) && packet.length === 3 && peers.has(packet[0]) && validPosition(packet.slice(1))) {
         const [agent, x, y] = packet;
         this.positions.set(agent, { x, y, received: performance.now() });
-      } else if (this.onChat && isChatMsg(packet) && peers.has(packet.hc) && Number.isFinite(packet.t) &&
+      } else if (this.onChat && isChatMsg(packet) && Number.isFinite(packet.t) &&
           validChat({ k: packet.k, id: packet.id, meeting: packet.meeting, text: packet.text })) {
         this.onChat(packet);
       }

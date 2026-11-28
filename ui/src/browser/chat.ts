@@ -85,7 +85,10 @@ export function mountBrowserChat() {
         transport?.stop();
         transport = new BrowserMovement(next.dna, next.lobby, next.identity, next.sign);
         transport.onChat = (message) => {
-          if (message.meeting === log.current() && peers.has(message.hc) && log.add(message)) render();
+          // The authenticated relay checked the sender against the native seat and
+          // channel. Keep the message until the local roster catches up. Rendering
+          // still requires a living sender in this selected lobby.
+          if (message.meeting === log.current() && log.add(message)) render();
         };
       }
       log.sync({ phase: next.phase, code: next.lobby, active_meeting: next.meeting ? { meetingB64: next.meeting } : null });

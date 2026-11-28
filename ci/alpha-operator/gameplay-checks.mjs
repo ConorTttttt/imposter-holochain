@@ -143,3 +143,32 @@ export async function completeEngineTask(browser, name, until) {
   });
   if (!completed) throw Error('The engine mini-game could not be completed');
 }
+
+// A fourth authenticated profile has a valid Lair key and gateway session,
+// but has no seat in this Lobby. Exercise the same public v2 handshake.
+export async function checkUnseatedRelay(browser, dna, lobby, agent) {
+  const result = await browser.evaluate(({dna, lobby, agent}) => new Promise((resolve, reject) => {
+    const url = new URL('/gameplay-movement', location.href);
+    url.protocol = 'wss:';
+    const ws = new WebSocket(url);
+    let signed = false;
+    const deadline = setTimeout(() => { ws.close(); reject(Error('Relay admission timed out')); }, 12000);
+    ws.onclose = event => { clearTimeout(deadline); resolve(signed && event.code === 1008); };
+    ws.onmessage = async event => {
+      try {
+        const packet = JSON.parse(event.data);
+        if (packet.ready || typeof packet.nonce !== 'string' || !/^[a-f0-9]{64}$/.test(packet.nonce)) {
+          ws.close();
+          return;
+        }
+        const domain = new TextEncoder().encode('imposter/movement/v2\0');
+        const body = new TextEncoder().encode(JSON.stringify([location.origin, dna, lobby, agent, packet.nonce]));
+        const digest = await crypto.subtle.digest('SHA-256', new Uint8Array([...domain, ...body]));
+        const signature = await window.holochain.signJoiningNonce(new Uint8Array([...domain, ...new Uint8Array(digest)]));
+        signed = true;
+        ws.send(JSON.stringify({dna, lobby, agent, signature: btoa(String.fromCharCode(...signature))}));
+      } catch { ws.close(); }
+    };
+  }), {dna, lobby, agent});
+  if (!result) throw Error('Expected policy rejection for the signed unseated profile');
+}

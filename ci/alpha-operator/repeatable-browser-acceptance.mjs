@@ -1,4 +1,4 @@
-import {names, prepareMovement, checkMovement, checkChat, callEmergencyMeeting, completeEngineTask} from './gameplay-checks.mjs';
+import {names, prepareMovement, checkUnseatedRelay, checkMovement, checkChat, callEmergencyMeeting, completeEngineTask} from './gameplay-checks.mjs';
 /** Use the stock page and installed HWC on a single disposable native network. */
 import assert from 'node:assert/strict';
 
@@ -118,6 +118,10 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     if (prefix === 'GAME_2') {
       for (const index of memberIndexes) assert(!(await text(browsers[index], 'browser-chat-log')).includes('GAME_1'));
     }
+    const outsider = agents.findIndex((_, index) => !memberIndexes.includes(index));
+    await step(prefix + '_UNSEATED_RELAY_MEMBERSHIP_DENIED',
+      () => checkUnseatedRelay(browsers[outsider], dna, lobby, agents[outsider]));
+    await Promise.all(memberIndexes.map(i => waitRoster(browsers[i], lobby, memberIndexes)));
     await step(prefix + '_LOBBY_CHAT', () => checkChat(memberIndexes.map(i => browsers[i]), until, prefix));
     const commit = await step(prefix + '_START_ROUND_BUTTON_AND_NATIVE_COMMIT', async () => {
       const action = await uiAction(browsers[0], 'start-round', 'start');
