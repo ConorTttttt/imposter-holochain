@@ -79,7 +79,7 @@ function matchesRoster(snapshot, agents) {
     && agents.every(agent => snapshot.players.some(player => hash(player.key) === agent));
 }
 
-export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect}) {
+export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay}) {
   const [host, guestA, guestB, firefox] = browsers;
   await step('FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
     await Promise.all(browsers.map(browser => browser.navigate(page)));
@@ -166,9 +166,17 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       await Promise.all(players.map((browser, i) => prepareMovement(browser, names[i])));
       await step(prefix + '_MOVEMENT_COLLISION_CAMERA', () => checkMovement(players, until));
       await step(prefix + '_MOVEMENT_RECONNECT', async () => {
-        await players[0].evaluate(() => window.dispatchEvent(new Event('pagehide')));
-      await until(() => players[0].evaluate(() => document.getElementById('movement-status').textContent.includes('reconnecting')));
-      await until(() => players[0].evaluate(() => document.getElementById('movement-status').textContent === 'Movement connected'));
+        const observe = (browser, connected) => until(() => browser.evaluate(connected => {
+          const status = document.getElementById('movement-status').textContent;
+          return connected ? status === 'Movement connected' : status.includes('reconnecting');
+        }, connected));
+        if (interruptRelay) {
+          await interruptRelay(() => Promise.all(players.map(b => observe(b, false))));
+        } else {
+          await players[0].evaluate(() => window.dispatchEvent(new Event('pagehide')));
+          await observe(players[0], false);
+        }
+        await Promise.all(players.map(b => observe(b, true)));
       });
       const crew = roles.map((value,i) => value.role === 0 ? i : -1).filter(i => i >= 0);
       const caller = roles.findIndex(value => value.role === 1);

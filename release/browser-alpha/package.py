@@ -19,6 +19,7 @@ EXTENSION = "chromium-hwc.zip"
 SETUP = {"browser-setup.html", "browser-setup.js"}
 FILES = {
     "firefox-desktop-hwc.zip", "backend/movement-relay.mjs", EXTENSION, HAPP, DNA, GATEWAY, "frontend/browser-demo.html",
+    "config/Caddyfile.example", "config/pins.json", "docs/browser-unified-release.md",
     "frontend/deployment.json", "config/public.example.json", "config/operator.example.json",
 } | {f"frontend/{name}" for name in SETUP}
 SECRET_MARKERS = re.compile(
@@ -171,16 +172,23 @@ def assemble(args):
             "Output parent must exist and output must be new")
     with tempfile.TemporaryDirectory(dir=args.out.parent, prefix=".alpha-") as work:
         root = Path(work) / "release"
-        for directory in ("frontend", "backend", "config"):
+        for directory in ("frontend", "backend", "config", "docs"):
             (root / directory).mkdir(parents=True, exist_ok=True)
         for source, target in [(args.native / "app" / f"{APP_ID}.happ", HAPP),
                                (args.native / "dna/game.dna", DNA), (args.gateway, GATEWAY),
                                (args.demo, "frontend/browser-demo.html"),
+                               (HERE / "pins.json", "config/pins.json"),
+                               (HERE.parents[1] / "docs/browser-unified-release.md", "docs/browser-unified-release.md"),
                                (args.firefox, "firefox-desktop-hwc.zip"), (args.relay, "backend/movement-relay.mjs"),
                                *((HERE / "frontend" / name, "frontend/" + name) for name in sorted(SETUP)),
                                (HERE / "public.example.json", "config/public.example.json"),
                                (HERE / "operator.example.json", "config/operator.example.json")]:
             shutil.copyfile(source, root / target)
+        from deploy import proxy_config
+        caddy = proxy_config({"frontend_origin": "{$IMPOSTER_FRONTEND_ORIGIN}",
+                              "gateway_origin": "{$IMPOSTER_GATEWAY_ORIGIN}"},
+                             {"static_root": Path("{$IMPOSTER_STATIC_ROOT}")}, 8092)
+        (root / "config/Caddyfile.example").write_text(caddy)
         (root / GATEWAY).chmod(0o755)
         require(native["dna_bundle_sha256"] == digest(root / DNA), "Native DNA bytes changed")
         archive_extension(args.extension, root / EXTENSION)
