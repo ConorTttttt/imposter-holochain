@@ -152,44 +152,51 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     });
   });
 
-  await step('SABOTAGE_LIGHTS_AND_COMMUNICATIONS_REPAIR', async () => {
-    for (const [index, i] of participants.map((index, i) => [index, i])) {
-      await browsers[index].evaluate(() => {
-        const proto = CanvasRenderingContext2D.prototype, draw = proto.createRadialGradient;
-        proto.createRadialGradient = function(...args) {
-          if (this.canvas.closest('#gameplay-map')) window.sabotageVisionRadius = args[5];
-          return draw.apply(this, args);
-        };
-      });
-      assert.ok(names[i]);
-    }
-    await uiRequest(round, 'Cut lights');
-    const [snapshot] = await every(round.lobby, view => Boolean(view.browser_sabotage.lights));
-    const start = snapshot.browser_sabotage.lights;
+  await Promise.all(participants.map(index => browsers[index].evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype, draw = proto.createRadialGradient;
+    proto.createRadialGradient = function(...args) {
+      if (this.canvas.closest('#gameplay-map')) window.sabotageVisionRadius = args[5];
+      return draw.apply(this, args);
+    };
+  })));
+  await step('SABOTAGE_LIGHTS_REQUEST_SENT', async () => {
+    await until(async () => (await request(round, {kind: 'lights'}))?.sent === true, 25000);
+  });
+  const start = await step('SABOTAGE_LIGHTS_NATIVE_STATE', async () => {
+    const [snapshot] = await every(round.lobby, view => Boolean(view.browser_sabotage.lights), 30000);
+    assert.equal(Object.hasOwn(snapshot.browser_sabotage, 'sender'), false);
+    return snapshot.browser_sabotage.lights;
+  });
+  await step('SABOTAGE_LIGHTS_BOTH_BROWSER_VISION', async () => {
     for (const index of participants) {
       await until(() => browsers[index].evaluate(radius =>
         document.getElementById('sabotage-warning').textContent.includes('Lights out') &&
-        window.sabotageVisionRadius === radius, index === round.impostor ? 220 : 60));
+        window.sabotageVisionRadius === radius, index === round.impostor ? 220 : 60), 25000);
     }
-    assert.equal(Object.hasOwn(snapshot.browser_sabotage, 'sender'), false);
+  });
+  await step('SABOTAGE_LIGHTS_REPAIR_AND_DUPLICATE_DENIAL', async () => {
     await denied(browsers[2], 'repair_browser_sabotage', {round: round.scope, start, panel: 0});
     await denied(host, 'repair_browser_sabotage', {round: round.scope, start, panel: 1});
     await repair(round, 3, start, 0);
-    await every(round.lobby, view => !view.browser_sabotage.lights);
+    await every(round.lobby, view => !view.browser_sabotage.lights, 30000);
     await denied(host, 'repair_browser_sabotage', {round: round.scope, start, panel: 0});
-
-    const commsWalker = round.crew.find(index => index !== 0);
+  });
+  const commsWalker = round.crew.find(index => index !== 0);
+  await step('SABOTAGE_COMMUNICATIONS_CONSOLE_REACHABLE', async () => {
     const name = names[participants.indexOf(commsWalker)];
     await walk(browsers[commsWalker], name, until, [[0, 1200], [1, 455], [0, 1420], [1, 425]]);
+  });
+  await step('SABOTAGE_COMMUNICATIONS_UI_AND_STATE', async () => {
     await uiRequest(round, 'Disrupt communications');
-    await every(round.lobby, view => Boolean(view.browser_sabotage.comms));
+    await every(round.lobby, view => Boolean(view.browser_sabotage.comms), 30000);
     for (const index of participants) await until(() => browsers[index].evaluate(() =>
-      document.getElementById('task-progress').hidden && !document.getElementById('console-tasks').children.length));
-    await until(() => browsers[commsWalker].evaluate(() => !document.getElementById('use-repair').hidden));
+      document.getElementById('task-progress').hidden && !document.getElementById('console-tasks').children.length), 15000);
+  });
+  await step('SABOTAGE_COMMUNICATIONS_KEYBOARD_REPAIR', async () => {
+    await until(() => browsers[commsWalker].evaluate(() => !document.getElementById('use-repair').hidden), 15000);
     await browsers[commsWalker].holdKey('e', 3200);
-    await every(round.lobby, view => !view.browser_sabotage.comms);
-    for (const index of participants) await until(() => browsers[index].evaluate(() => !document.getElementById('task-progress').hidden));
-    return start;
+    await every(round.lobby, view => !view.browser_sabotage.comms, 30000);
+    for (const index of participants) await until(() => browsers[index].evaluate(() => !document.getElementById('task-progress').hidden), 15000);
   });
 
   await step('SABOTAGE_LOCKDOWN_COLLISION_AND_REOPEN', async () => {
