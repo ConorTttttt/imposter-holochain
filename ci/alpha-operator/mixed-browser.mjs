@@ -474,6 +474,8 @@ async function main(config, command) {
     });
   } else {
     await step('OPERATOR_UNUSED_HOST_BOUND_DEPLOYMENT', async () => {
+      const selections = await Promise.all(browsers.map(browser => game(browser, 'get_selected_browser_lobby')));
+      requireCheck(selections.every(selected => selected === null), 'OPERATOR_LOBBY_ALREADY_EXISTS');
       const states = await Promise.all(browsers.map(browser => game(browser, 'get_game_state')));
       states.forEach((state, index) => checkUnusedOperatorGame(state, agents[index]));
     });

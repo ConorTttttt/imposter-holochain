@@ -27,8 +27,7 @@ selection = '''
         const runtime = getInstalledRoleRuntime();
         const value = normalizeUint8Arrays(payload);
         const action = fn_name === "press_browser_emergency" ? value : value?.lobby;
-        if (!(action instanceof Uint8Array) || action.length !== 39 ||
-            !await runtime.authorizeBrowserWrite(context.id, action))
+        if (!await runtime.authorizeBrowserWrite(context.id, action))
           return createErrorResponse(message.id, "BROWSER_LOBBY_SELECTION_CHANGED");
         if (fn_name === "complete_browser_console" && await runtime.readOwnRole(context.id, action) !== 0)
           return createErrorResponse(message.id, "VERIFIED_CREW_REQUIRED");

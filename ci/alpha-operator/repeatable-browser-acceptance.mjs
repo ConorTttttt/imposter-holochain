@@ -12,7 +12,7 @@ const actionHash = record => hash(record.signed_action.hashed.hash);
 function game(browser, fn, payload = null) {
   return browser.evaluate(async ({fn, payload}) => {
     if (Array.isArray(payload)) payload = Uint8Array.from(payload);
-    for (const field of ['expected_lobby', 'expected_role_commit', 'expected_recipient', 'previous_lobby']) {
+    for (const field of ['expected_lobby', 'expected_role_commit', 'expected_recipient', 'previous_lobby', 'lobby', 'ballot']) {
       if (payload?.[field]) payload[field] = Uint8Array.from(payload[field]);
     }
     try {
@@ -114,7 +114,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     return joinAction;
   }
 
-  async function play(prefix, lobby, memberIndexes, duringPlay) {
+  async function play(prefix, lobby, memberIndexes, duringPlay, previousMeeting = null) {
     if (prefix === 'GAME_2') {
       for (const index of memberIndexes) assert(!(await text(browsers[index], 'browser-chat-log')).includes('GAME_1'));
     }
@@ -160,18 +160,24 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     const final = await step(prefix + '_ALIGN_ENGINE_AND_NATIVE_CREW_WIN', async () => {
       const players = memberIndexes.map(i => browsers[i]);
       await Promise.all(players.map((browser, i) => prepareMovement(browser, names[i])));
-      await checkMovement(players, until);
-      await players[0].evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      await step(prefix + '_MOVEMENT_COLLISION_CAMERA', () => checkMovement(players, until));
+      await step(prefix + '_MOVEMENT_RECONNECT', async () => {
+        await players[0].evaluate(() => window.dispatchEvent(new Event('pagehide')));
       await until(() => players[0].evaluate(() => document.getElementById('movement-status').textContent.includes('reconnecting')));
       await until(() => players[0].evaluate(() => document.getElementById('movement-status').textContent === 'Movement connected'));
+      });
       const crew = roles.map((value,i) => value.role === 0 ? i : -1).filter(i => i >= 0);
       const caller = roles.findIndex(value => value.role === 1);
-      await completeEngineTask(players[crew[0]], names[crew[0]], until);
-      await Promise.all(players.map(b => until(async () => (await state(b, lobby)).tasks_done === 1)));
+      await step(prefix + '_ENGINE_MINIGAME', () => completeEngineTask(players[crew[0]], names[crew[0]], until));
+      await step(prefix + '_NATIVE_TASK_PROGRESS', () => Promise.all(players.map(b => until(async () => (await state(b, lobby)).tasks_done === 1))));
       const eject = prefix === 'GAME_2';
       const target = eject ? (await state(players[caller], lobby)).my_seat : null;
-      await callEmergencyMeeting(players[caller], names[caller], until);
+      await step(prefix + '_EMERGENCY_BUTTON', () => callEmergencyMeeting(players[caller], names[caller], until));
       await checkChat(players, until, prefix + ' meeting');
+      if (previousMeeting) {
+        await denied(players[0], 'browser_resolve_meeting', {lobby: raw(lobby), ballot: raw(previousMeeting)},
+          /exact current meeting/i);
+      }
       await Promise.all(players.map(b => until(() => click(b, eject ? 'vote-seat-' + target : 'vote-skip'), 45000)));
       await Promise.all(players.map(b => until(async () => {
         const m = (await state(b, lobby)).active_meeting;
@@ -194,7 +200,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
             snapshot.result.tasks_done !== completed || view.phase !== 'ended') return null;
         assert.equal(snapshot.my_role, roles[memberIndexes.indexOf(index)].role);
         assert.equal(view.seats.length, 3);
-        return {result: snapshot.result, roster: view.seats.map(seat => hash(seat.agent))};
+        return {meeting: hash(snapshot.active_meeting.meeting), result: snapshot.result, roster: view.seats.map(seat => hash(seat.agent))};
       })));
     });
     return {commit, root, final};
@@ -267,6 +273,8 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     await step('CROSS_LOBBY_COMMIT_AND_STALE_ROLE_READ_REJECTED', async () => {
       assert.notEqual(commit, old.commit);
       assert.notEqual(root, old.root);
+      await denied(browsers[0], 'complete_browser_console', {lobby: raw(first.lobby), task_id: 0},
+        /BROWSER_LOBBY_SELECTION_CHANGED/i);
       await denied(browsers[0], 'new_browser_game', {previous_lobby: raw(first.lobby), display_name: 'Host'}, /stale lobby/i);
       await denied(browsers[0], 'get_authoritative_game_view', {
         expected_lobby: raw(second.lobby), expected_role_commit: raw(old.commit),
@@ -296,7 +304,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       await until(async () => await text(browsers[3], 'active-code') === second.code);
       assert.equal((await ownRole(3)).role, roles[2].role);
     });
-  });
+  }, old.final[0].meeting);
   await step('BOTH_GAMES_INDEPENDENTLY_VERIFIABLE_AFTER_SECOND_WIN', async () => {
     const oldView = await exactView(browsers[0], first.lobby, old.commit);
     const newView = await exactView(browsers[0], second.lobby, current.commit);
