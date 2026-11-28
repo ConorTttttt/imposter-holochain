@@ -150,7 +150,7 @@ export function mountBrowserSabotage(panel: HTMLElement, canvas: HTMLCanvasEleme
   function run(operation: () => Promise<void>) {
     const startedScope = scope;
     setText(status, "");
-    const result = operation();
+    const result = Promise.resolve().then(operation);
     pending = result;
     void result.catch(() => {
       if (scope === startedScope && pending === result) setText(status, "Action unavailable. Check the round and try again.");
@@ -183,6 +183,7 @@ export function mountBrowserSabotage(panel: HTMLElement, canvas: HTMLCanvasEleme
   });
   repair.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || repair.disabled) return;
+    event.preventDefault();
     holding = true;
     repair.setPointerCapture(event.pointerId);
   });
@@ -221,7 +222,8 @@ export function mountBrowserSabotage(panel: HTMLElement, canvas: HTMLCanvasEleme
         if (next.snapshot.lights && next.snapshot.lights !== previous.lights) play("lights");
         if (next.snapshot.comms && next.snapshot.comms !== previous.comms) play("comms");
         if (next.snapshot.doors.some(door => !previous.doors.some(old => old.room === door.room && old.until_ms === door.until_ms))) play("doors");
-        if (previous.lights && !next.snapshot.lights || previous.comms && !next.snapshot.comms) play("task");
+        if (previous.crisis && !next.snapshot.crisis && !next.snapshot.expired_crisis ||
+            previous.lights && !next.snapshot.lights || previous.comms && !next.snapshot.comms) play("task");
       }
       if (scope !== nextScope || previous?.sampled_at_ms !== next?.snapshot.sampled_at_ms) received = performance.now();
       scope = nextScope;
