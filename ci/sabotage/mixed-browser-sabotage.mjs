@@ -136,7 +136,7 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     throw Error('Fixture never dealt an impostor role to a guest');
   });
 
-  await step('SABOTAGE_AUTHORIZATION_AND_REVOKED_SESSION', async () => {
+  await step('SABOTAGE_WRONG_ROLE_IDENTITY_AND_SCOPE_DENIED', async () => {
     const input = {round: round.scope, action: {kind: 'lights'}};
     await denied(browsers[round.crew[0]], 'request_browser_sabotage', input);
     await denied(browsers[2], 'request_browser_sabotage', input);
@@ -146,10 +146,7 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
       round: {...round.scope, role_commit: round.scope.lobby}});
     await denied(browsers[round.impostor], 'request_browser_sabotage', {...input,
       action: {kind: 'doors', room: 255}});
-    await reconnect(round.impostor, 'SABOTAGE_IMPOSTOR', async () => {
-      await denied(browsers[round.impostor], 'request_browser_sabotage', input);
-      assert.equal((await state(0, round.lobby)).browser_sabotage.lights, null);
-    });
+
   });
 
   await Promise.all(participants.map(index => browsers[index].evaluate(() => {
@@ -259,7 +256,7 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     await denied(browsers[round.impostor], 'request_browser_sabotage', {round: round.scope, action: {kind: 'lights'}});
     return {start, result: results[0].result};
   });
-  await step('SABOTAGE_FRESH_ROUND_ISOLATION_AND_RESULT_HISTORY', async () => {
+  const fresh = await step('SABOTAGE_FRESH_ROUND_ISOLATION_AND_RESULT_HISTORY', async () => {
     const next = await startRound(round);
     assert.notEqual(next.lobby, round.lobby);
     assert.notEqual(next.commit, round.commit);
@@ -270,5 +267,15 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     await denied(browsers[next.impostor], 'request_browser_sabotage', {round: round.scope, action: {kind: 'lights'}});
     assert.deepEqual((await state(0, round.lobby)).result, expired.result);
     for (const index of participants) assert.ok(agents[index]);
+    return next;
+  });
+  await step('SABOTAGE_REVOKED_IMPOSTOR_SESSION_DENIED', async () => {
+    const input = {round: fresh.scope, action: {kind: 'lights'}};
+    assert.equal(await native(browsers[fresh.impostor], 'get_browser_lobby_role', fresh.scope.lobby), 1);
+    await reconnect(fresh.impostor, 'SABOTAGE_IMPOSTOR', async () => {
+      await denied(browsers[fresh.impostor], 'request_browser_sabotage', input);
+      const observer = fresh.crew[0];
+      assert.equal((await state(observer, fresh.lobby)).browser_sabotage.lights, null);
+    });
   });
 }

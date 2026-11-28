@@ -143,6 +143,12 @@ jobs:
         with:
           toolchain: '1.96.1'
           components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        if: github.ref == 'refs/heads/feature/browser-sabotage'
+        with:
+          workspaces: ${{ runner.temp }}/sabotage-gateway
+          key: browser-sabotage-h2hc
+          cache-on-failure: true
       - name: Build the disposable sabotage gateway from pinned source
         if: github.ref == 'refs/heads/feature/browser-sabotage'
         run: |
