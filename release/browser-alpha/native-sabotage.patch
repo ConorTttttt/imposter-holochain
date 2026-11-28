@@ -1,0 +1,1086 @@
+diff --git a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
+index 2fc8f52..71da239 100644
+--- a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
++++ b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
+@@ -330,8 +330,12 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+         if dead.contains(seat) { continue; }
+         if *role == ROLE_IMPOSTOR { impostors_alive += 1; } else { crew_alive += 1; }
+     }
+-    let Some(outcome) = win_outcome(impostors_alive, crew_alive, tasks_done, lobby.task_target) else {
+-        return Ok(None);
++    let meltdown = project_browser_sabotage(&action, &host, &records, now_ms()?)?
++        .and_then(|state| state.expired_crisis.map(|crisis| crisis.start));
++    let outcome = match win_outcome(impostors_alive, crew_alive, tasks_done, lobby.task_target) {
++        Some(outcome) => outcome,
++        None if meltdown.is_some() => GameOutcome::ImpostorsWin,
++        None => return Ok(None),
+     };
+     let reveal = if let Some(record) = local.iter().find(|r|
+         app_entry::<RolesReveal>(r).is_some_and(|rr| rr.role_commit == commit)) {
+@@ -346,7 +350,7 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+         evidence: tasks.values().map(|r| r.action_address().clone())
+             .chain(records.iter().filter(|r| app_entry::<Ejection>(r).is_some())
+                 .map(|r| r.action_address().clone())).collect(),
+-        meltdown: None,
++        meltdown: meltdown.filter(|_| outcome == GameOutcome::ImpostorsWin),
+     };
+     let record = create_entry(EntryTypes::GameResult(result.clone()))?;
+     ensure_index(action.into(), &record)?;
+@@ -364,6 +368,9 @@ pub fn press_browser_emergency(action: ActionHash) -> ExternResult<Record> {
+     if state.my_seat.is_none() || !matches!(state.phase, Phase::Playing) {
+         return Err(browser_error("an active seat is required to call a meeting"));
+     }
++    if state.browser_sabotage.as_ref().is_some_and(BrowserSabotageView::blocks_emergency) {
++        return Err(browser_error("emergency meetings are unavailable during a critical crisis"));
++    }
+     open_meeting_in(MeetingTrigger::Emergency, None, action, host, lobby, records)
+ }
+ 
+diff --git a/dnas/game/zomes/coordinator/game/src/browser_sabotage.rs b/dnas/game/zomes/coordinator/game/src/browser_sabotage.rs
+new file mode 100644
+index 0000000..feb6365
+--- /dev/null
++++ b/dnas/game/zomes/coordinator/game/src/browser_sabotage.rs
+@@ -0,0 +1,781 @@
++//! Round-scoped browser sabotage for the pinned native coordinator.
++use super::*;
++use std::collections::{BTreeMap, BTreeSet};
++
++const INTENT_TTL_MS: i64 = 10_000;
++const REACTOR_CONFIRM_MIN_MS: i64 = 600;
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct BrowserSabotageRound {
++    pub lobby: ActionHash,
++    pub role_commit: ActionHash,
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct BrowserSabotageRepair {
++    pub round: BrowserSabotageRound,
++    pub start: ActionHash,
++    pub panel: u8,
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct BrowserSabotageIntent {
++    pub round: BrowserSabotageRound,
++    pub dna: DnaHash,
++    pub sender: AgentPubKey,
++    pub recipient: AgentPubKey,
++    pub recipient_epoch: u64,
++    pub issued_at_ms: i64,
++    pub expires_at_ms: i64,
++    pub nonce: [u8; 16],
++    pub action: BrowserSabotageAction,
++    pub signature: Signature,
++}
++
++fn intent_transcript(input: &BrowserSabotageIntent) -> Vec<u8> {
++    let mut data = b"IMPOSTER-HWC-SABOTAGE\x00\x01".to_vec();
++    for field in [
++        input.dna.get_raw_39(),
++        input.round.lobby.get_raw_39(),
++        input.round.role_commit.get_raw_39(),
++        input.sender.get_raw_39(),
++        input.recipient.get_raw_39(),
++    ] {
++        data.extend_from_slice(field);
++    }
++    data.extend_from_slice(&input.recipient_epoch.to_be_bytes());
++    data.extend_from_slice(&input.issued_at_ms.to_be_bytes());
++    data.extend_from_slice(&input.expires_at_ms.to_be_bytes());
++    data.extend_from_slice(&input.nonce);
++    data.extend_from_slice(&match input.action {
++        BrowserSabotageAction::Lights => [0, 0],
++        BrowserSabotageAction::Comms => [1, 0],
++        BrowserSabotageAction::Doors { room } => [2, room],
++        BrowserSabotageAction::Crisis { crisis } => [
++            3,
++            match crisis {
++                CrisisKind::Reactor => 0,
++                CrisisKind::LifeSupport => 1,
++                CrisisKind::NavDrift => 2,
++            },
++        ],
++    });
++    data
++}
++
++fn fresh_intent(input: &BrowserSabotageIntent, now: i64) -> bool {
++    input.recipient_epoch != 0
++        && input.nonce != [0; 16]
++        && input.issued_at_ms >= 0
++        && input.issued_at_ms <= now.saturating_add(CLOCK_SLACK_MS)
++        && input.expires_at_ms > now
++        && input.expires_at_ms > input.issued_at_ms
++        && input.expires_at_ms - input.issued_at_ms <= INTENT_TTL_MS
++}
++
++fn request_digest(
++    dna: &DnaHash,
++    round: &BrowserSabotageRound,
++    sender: &AgentPubKey,
++    nonce: &[u8; 16],
++) -> [u8; 32] {
++    let mut digest = Sha256::new();
++    digest.update(b"IMPOSTER-HWC-SABOTAGE-REPLAY\x00\x01");
++    digest.update(dna.get_raw_39());
++    digest.update(round.lobby.get_raw_39());
++    digest.update(round.role_commit.get_raw_39());
++    digest.update(sender.get_raw_39());
++    digest.update(nonce);
++    digest.finalize().into()
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct BrowserSabotageView {
++    #[serde(flatten)]
++    round: BrowserSabotageRound,
++    sampled_at_ms: i64,
++    lights: Option<ActionHash>,
++    lights_ready_at_ms: i64,
++    comms: Option<ActionHash>,
++    comms_ready_at_ms: i64,
++    doors: Vec<DoorsView>,
++    doors_ready_at_ms: i64,
++    crisis: Option<BrowserCrisisView>,
++    crisis_ready_at_ms: i64,
++    pub(super) expired_crisis: Option<ExpiredBrowserCrisis>,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++struct BrowserCrisisView {
++    start: ActionHash,
++    kind: CrisisKind,
++    ends_at_ms: i64,
++    panels: Vec<bool>,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct ExpiredBrowserCrisis {
++    pub(super) start: ActionHash,
++    kind: CrisisKind,
++}
++
++#[derive(Debug, Clone)]
++struct ActiveCrisis {
++    start: ActionHash,
++    kind: CrisisKind,
++    ends_at_ms: i64,
++    fixes: Vec<CrisisFix<AgentPubKey>>,
++}
++
++#[derive(Default)]
++struct SabotageState {
++    lights: Option<ActionHash>,
++    lights_ready: i64,
++    comms: Option<ActionHash>,
++    comms_ready: i64,
++    door: Option<DoorsView>,
++    door_ready: i64,
++    crisis: Option<ActiveCrisis>,
++    crisis_ready: i64,
++    expired: Option<ExpiredBrowserCrisis>,
++    requests: BTreeSet<[u8; 32]>,
++    meeting: bool,
++    ended: bool,
++}
++
++impl SabotageState {
++    fn advance(&mut self, now: i64) {
++        if let Some(crisis) = &self.crisis {
++            if now >= crisis.ends_at_ms {
++                self.expired = Some(ExpiredBrowserCrisis {
++                    start: crisis.start.clone(),
++                    kind: crisis.kind,
++                });
++                self.crisis = None;
++            }
++        }
++        if self.door.as_ref().is_some_and(|door| now >= door.until_ms) {
++            self.door = None;
++        }
++    }
++
++    fn can_start(&self, action: BrowserSabotageAction, at: i64) -> bool {
++        if self.meeting || self.ended || self.expired.is_some() || !action.valid() {
++            return false;
++        }
++        match action {
++            BrowserSabotageAction::Lights => self.lights.is_none() && at >= self.lights_ready,
++            BrowserSabotageAction::Comms => self.comms.is_none() && at >= self.comms_ready,
++            BrowserSabotageAction::Doors { .. } => at >= self.door_ready,
++            BrowserSabotageAction::Crisis { .. } => {
++                self.crisis.is_none() && at >= self.crisis_ready
++            }
++        }
++    }
++
++    fn start(&mut self, id: ActionHash, action: BrowserSabotageAction, request: [u8; 32], at: i64) {
++        if !self.can_start(action, at) || !self.requests.insert(request) {
++            return;
++        }
++        match action {
++            BrowserSabotageAction::Lights => self.lights = Some(id),
++            BrowserSabotageAction::Comms => self.comms = Some(id),
++            BrowserSabotageAction::Doors { room } => {
++                let until_ms = at + DOOR_CLOSE_MS;
++                self.door = Some(DoorsView { room, until_ms });
++                self.door_ready = until_ms + DOORS_COOLDOWN_MS;
++            }
++            BrowserSabotageAction::Crisis { crisis } => {
++                self.crisis = Some(ActiveCrisis {
++                    start: id,
++                    kind: crisis,
++                    ends_at_ms: at + crisis.duration_ms(),
++                    fixes: Vec::new(),
++                });
++            }
++        }
++    }
++
++    fn can_repair(&self, start: &ActionHash, by: &AgentPubKey, panel: u8, at: i64) -> bool {
++        if self.ended || self.meeting || self.expired.is_some() {
++            return false;
++        }
++        if self.lights.as_ref() == Some(start) || self.comms.as_ref() == Some(start) {
++            return panel == 0;
++        }
++        self.crisis.as_ref().is_some_and(|crisis| {
++            if &crisis.start != start || panel >= crisis.kind.panels() || at >= crisis.ends_at_ms {
++                return false;
++            }
++            if crisis.kind == CrisisKind::Reactor {
++                !crisis
++                    .fixes
++                    .iter()
++                    .any(|fix| &fix.by == by && at - fix.at_ms < REACTOR_CONFIRM_MIN_MS)
++            } else {
++                !crisis.fixes.iter().any(|fix| fix.panel == panel)
++            }
++        })
++    }
++
++    fn repair(&mut self, start: ActionHash, by: AgentPubKey, panel: u8, at: i64) {
++        if !self.can_repair(&start, &by, panel, at) {
++            return;
++        }
++        if self.lights.as_ref() == Some(&start) {
++            self.lights = None;
++            self.lights_ready = at + SABOTAGE_COOLDOWN_MS;
++        } else if self.comms.as_ref() == Some(&start) {
++            self.comms = None;
++            self.comms_ready = at + SABOTAGE_COOLDOWN_MS;
++        } else if let Some(crisis) = &mut self.crisis {
++            if crisis.kind == CrisisKind::Reactor {
++                // Older holds cannot cooperate with this or any later hold.
++                crisis.fixes.retain(|fix| at - fix.at_ms <= REACTOR_HELD_MS);
++            }
++            crisis.fixes.push(CrisisFix {
++                by,
++                panel,
++                at_ms: at,
++            });
++            if let Some(fixed) = crisis_resolved_at(crisis.kind, &crisis.fixes) {
++                self.crisis = None;
++                self.crisis_ready = fixed + SABOTAGE_COOLDOWN_MS;
++            }
++        }
++    }
++
++    fn open_meeting(&mut self, at: i64) {
++        self.meeting = true;
++        if self.crisis.take().is_some() {
++            self.crisis_ready = at + SABOTAGE_COOLDOWN_MS;
++        }
++    }
++
++    fn close_meeting(&mut self, at: i64) {
++        self.meeting = false;
++        let ready = at + SABOTAGE_COOLDOWN_MS;
++        self.lights_ready = self.lights_ready.max(ready);
++        self.comms_ready = self.comms_ready.max(ready);
++        self.crisis_ready = self.crisis_ready.max(ready);
++    }
++
++    fn view(self, round: BrowserSabotageRound, now: i64) -> BrowserSabotageView {
++        let crisis = self.crisis.map(|crisis| BrowserCrisisView {
++            start: crisis.start,
++            kind: crisis.kind,
++            ends_at_ms: crisis.ends_at_ms,
++            panels: (0..crisis.kind.panels())
++                .map(|panel| {
++                    crisis.fixes.iter().any(|fix| {
++                        fix.panel == panel
++                            && (crisis.kind != CrisisKind::Reactor
++                                || now - fix.at_ms <= REACTOR_HELD_MS)
++                    })
++                })
++                .collect(),
++        });
++        BrowserSabotageView {
++            round,
++            sampled_at_ms: now,
++            lights: self.lights,
++            lights_ready_at_ms: self.lights_ready,
++            comms: self.comms,
++            comms_ready_at_ms: self.comms_ready,
++            doors: self.door.into_iter().collect(),
++            doors_ready_at_ms: self.door_ready,
++            crisis,
++            crisis_ready_at_ms: self.crisis_ready,
++            expired_crisis: self.expired,
++        }
++    }
++}
++
++enum TimelineEvent {
++    MeetingOpened,
++    MeetingClosed(Option<AgentPubKey>),
++    Ended,
++    Death(AgentPubKey),
++    Sabotage(AgentPubKey, BrowserSabotageEvent),
++}
++
++fn project(
++    round: &BrowserSabotageRound,
++    host: &AgentPubKey,
++    roster: &RoleCommit,
++    records: &[Record],
++    now: i64,
++) -> ExternResult<SabotageState> {
++    let mut events = BTreeMap::new();
++    let links = get_links(
++        LinkQuery::try_new(round.role_commit.clone(), LinkTypes::BrowserSabotage)?,
++        GetStrategy::Network,
++    )?;
++    for link in links {
++        if link.target == AnyLinkableHash::from(round.lobby.clone()) {
++            if let Some(event) = decode_browser_sabotage(link.tag) {
++                events.insert(
++                    (link.timestamp, link.create_link_hash),
++                    TimelineEvent::Sabotage(link.author, event),
++                );
++            }
++        }
++    }
++    // Replay protection and same-author repair de-duplication must survive stale
++    // network reads and process restart. The actions themselves reserve the ID.
++    let scoped = ScopedLinkType::try_from(LinkTypes::BrowserSabotage)?;
++    for record in query(ChainQueryFilter::new())? {
++        if let ActionData::CreateLink(link) = &record.action().data {
++            if link.zome_index == scoped.zome_index
++                && link.link_type == scoped.zome_type
++                && link.base_address == AnyLinkableHash::from(round.role_commit.clone())
++                && link.target_address == AnyLinkableHash::from(round.lobby.clone())
++            {
++                if let Some(event) = decode_browser_sabotage(link.tag.clone()) {
++                    events.insert(
++                        (record.action().timestamp(), record.action_address().clone()),
++                        TimelineEvent::Sabotage(record.action().author().clone(), event),
++                    );
++                }
++            }
++        }
++    }
++    let mut state = SabotageState::default();
++    let mut dead = BTreeSet::new();
++    for record in records {
++        let event = if app_entry::<Meeting>(record).is_some() {
++            Some(TimelineEvent::MeetingOpened)
++        } else if let Some(ejection) = app_entry::<Ejection>(record) {
++            match ejection.outcome {
++                TallyOutcome::Tie { .. } => None,
++                TallyOutcome::Ejected { seat } => Some(TimelineEvent::MeetingClosed(
++                    roster.seats.get(seat as usize).cloned(),
++                )),
++                _ => Some(TimelineEvent::MeetingClosed(None)),
++            }
++        } else if app_entry::<GameResult>(record).is_some() {
++            Some(TimelineEvent::Ended)
++        } else if app_entry::<KillReport>(record).is_some() {
++            Some(TimelineEvent::Death(record.action().author().clone()))
++        } else {
++            None
++        };
++        if let Some(event) = event {
++            events.insert(
++                (record.action().timestamp(), record.action_address().clone()),
++                event,
++            );
++        }
++    }
++    for ((time, id), event) in events {
++        let at = time.as_millis();
++        if at > now {
++            break;
++        }
++        state.advance(at);
++        match event {
++            TimelineEvent::MeetingOpened => state.open_meeting(at),
++            TimelineEvent::MeetingClosed(ejected) => {
++                if let Some(agent) = ejected {
++                    dead.insert(agent);
++                }
++                state.close_meeting(at);
++            }
++            TimelineEvent::Ended => state.ended = true,
++            TimelineEvent::Death(by) => {
++                dead.insert(by);
++            }
++            TimelineEvent::Sabotage(by, BrowserSabotageEvent::Start { action, request })
++                if &by == host =>
++            {
++                state.start(id, action, request, at);
++            }
++            TimelineEvent::Sabotage(by, BrowserSabotageEvent::Repair { start, panel })
++                if roster.seats.contains(&by) && !dead.contains(&by) =>
++            {
++                state.repair(start, by, panel, at)
++            }
++            _ => {}
++        }
++    }
++    state.advance(now);
++    Ok(state)
++}
++
++fn exact_roster(
++    records: &[Record],
++    lobby: &ActionHash,
++) -> ExternResult<Option<(ActionHash, RoleCommit)>> {
++    let mut commits = records.iter().filter_map(|r| {
++        app_entry::<RoleCommit>(r)
++            .filter(|commit| &commit.lobby == lobby)
++            .map(|commit| (r.action_address().clone(), commit))
++    });
++    let commit = commits.next();
++    if commits.next().is_some() {
++        return Err(sabotage_error("conflicting role commitments"));
++    }
++    Ok(commit)
++}
++
++pub(super) fn project_browser_sabotage(
++    lobby: &ActionHash,
++    host: &AgentPubKey,
++    records: &[Record],
++    now: i64,
++) -> ExternResult<Option<BrowserSabotageView>> {
++    let Some((role_commit, roster)) = exact_roster(records, lobby)? else {
++        return Ok(None);
++    };
++    let round = BrowserSabotageRound {
++        lobby: lobby.clone(),
++        role_commit,
++    };
++    Ok(Some(
++        project(&round, host, &roster, records, now)?.view(round, now),
++    ))
++}
++
++impl BrowserSabotageView {
++    pub(super) fn blocks_emergency(&self) -> bool {
++        self.crisis.is_some() || self.expired_crisis.is_some()
++    }
++}
++
++fn sabotage_error(why: &str) -> WasmError {
++    wasm_error!(WasmErrorInner::Guest(format!(
++        "browser sabotage rejected: {why}"
++    )))
++}
++
++struct CurrentRound {
++    host: AgentPubKey,
++    roster: RoleCommit,
++    records: Vec<Record>,
++    state: SabotageState,
++}
++
++fn live_round(round: &BrowserSabotageRound, now: i64) -> ExternResult<CurrentRound> {
++    let root = must_get_valid_record(round.lobby.clone())?;
++    let lobby = app_entry::<Lobby>(&root).ok_or_else(|| sabotage_error("invalid lobby"))?;
++    if !browser_lobby_code_valid(&lobby.code) {
++        return Err(sabotage_error("browser lobby required"));
++    }
++    let host = root.action().author().clone();
++    let records = records_for_browser_lobby(root)?;
++    let Some((commit, roster)) = exact_roster(&records, &round.lobby)? else {
++        return Err(sabotage_error("role commitment missing"));
++    };
++    if commit != round.role_commit
++        || meeting_in_progress(&records)
++        || records
++            .iter()
++            .any(|r| app_entry::<GameResult>(r).is_some() || app_entry::<RolesReveal>(r).is_some())
++    {
++        return Err(sabotage_error("exact round is not playing"));
++    }
++    if host == me()?
++        && query(ChainQueryFilter::new().include_entries(true))?
++            .iter()
++            .any(|r| {
++                app_entry::<GameResult>(r).is_some_and(|result| result.lobby == round.lobby)
++                    || app_entry::<RolesReveal>(r)
++                        .is_some_and(|reveal| reveal.role_commit == round.role_commit)
++            })
++    {
++        return Err(sabotage_error("exact round is complete"));
++    }
++    let state = project(round, &host, &roster, &records, now)?;
++    Ok(CurrentRound {
++        host,
++        roster,
++        records,
++        state,
++    })
++}
++
++fn write_event(
++    round: BrowserSabotageRound,
++    event: BrowserSabotageEvent,
++) -> ExternResult<ActionHash> {
++    let tag = encode(&event).map_err(|_| sabotage_error("could not encode event"))?;
++    create_link(
++        round.role_commit,
++        round.lobby,
++        LinkTypes::BrowserSabotage,
++        LinkTag::new(tag),
++    )
++}
++
++fn apply_start(
++    round: BrowserSabotageRound,
++    action: BrowserSabotageAction,
++    sender: AgentPubKey,
++    nonce: [u8; 16],
++    now: i64,
++) -> ExternResult<ActionHash> {
++    let current = live_round(&round, now)?;
++    if current.host != me()? || call_info()?.provenance != current.host {
++        return Err(sabotage_error("local host execution required"));
++    }
++    let seat = current
++        .roster
++        .seats
++        .iter()
++        .position(|agent| agent == &sender)
++        .ok_or_else(|| sabotage_error("requester is not seated"))?;
++    let seal =
++        unique_host_seal(&round.lobby)?.ok_or_else(|| sabotage_error("host role seal missing"))?;
++    if seal.roles.get(seat) != Some(&ROLE_IMPOSTOR)
++        || commitment_root(&seal.roles, &seal.salt) != current.roster.merkle_root
++    {
++        return Err(sabotage_error("impostor authorization failed"));
++    }
++    let request = request_digest(&dna_info()?.hash, &round, &sender, &nonce);
++    if current.state.requests.contains(&request) || !current.state.can_start(action, now) {
++        return Err(sabotage_error("start unavailable or replayed"));
++    }
++    write_event(round, BrowserSabotageEvent::Start { action, request })
++}
++
++/// The caller is the host's local protected HWC executor. Remote callers have
++/// no grant. The extension must verify the live gateway and recipient key
++/// epoch before invoking this function; signature verification is independent.
++#[hdk_extern]
++pub fn apply_browser_sabotage(input: BrowserSabotageIntent) -> ExternResult<ActionHash> {
++    let now = now_ms()?;
++    if input.dna != dna_info()?.hash
++        || input.recipient != me()?
++        || !fresh_intent(&input, now)
++        || !input.action.valid()
++        || !verify_signature_raw(
++            input.sender.clone(),
++            input.signature.clone(),
++            intent_transcript(&input),
++        )?
++    {
++        return Err(sabotage_error("invalid signed intent"));
++    }
++    apply_start(input.round, input.action, input.sender, input.nonce, now)
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct LocalBrowserSabotage {
++    pub round: BrowserSabotageRound,
++    pub action: BrowserSabotageAction,
++    pub nonce: [u8; 16],
++}
++
++#[hdk_extern]
++pub fn start_local_browser_sabotage(input: LocalBrowserSabotage) -> ExternResult<ActionHash> {
++    if input.nonce == [0; 16] {
++        return Err(sabotage_error("missing nonce"));
++    }
++    apply_start(input.round, input.action, me()?, input.nonce, now_ms()?)
++}
++
++#[hdk_extern]
++pub fn repair_browser_sabotage(input: BrowserSabotageRepair) -> ExternResult<ActionHash> {
++    let now = now_ms()?;
++    let current = live_round(&input.round, now)?;
++    let by = me()?;
++    if call_info()?.provenance != by
++        || !current.roster.seats.contains(&by)
++        || dead_players(&current.records, Some(&current.roster)).contains(&by)
++        || !current
++            .state
++            .can_repair(&input.start, &by, input.panel, now)
++    {
++        return Err(sabotage_error(
++            "repair unavailable for this player or panel",
++        ));
++    }
++    write_event(
++        input.round,
++        BrowserSabotageEvent::Repair {
++            start: input.start,
++            panel: input.panel,
++        },
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn action(id: u8) -> ActionHash {
++        ActionHash::from_raw_32(vec![id; 32])
++    }
++    fn agent(id: u8) -> AgentPubKey {
++        AgentPubKey::from_raw_32(vec![id; 32])
++    }
++    fn crisis(kind: CrisisKind) -> BrowserSabotageAction {
++        BrowserSabotageAction::Crisis { crisis: kind }
++    }
++
++    #[test]
++    fn starts_are_independent_and_replay_cannot_restart_after_cooldown() {
++        let mut s = SabotageState::default();
++        s.start(action(1), BrowserSabotageAction::Lights, [1; 32], 1000);
++        s.start(action(2), BrowserSabotageAction::Comms, [2; 32], 1000);
++        assert_eq!(s.lights, Some(action(1)));
++        assert_eq!(s.comms, Some(action(2)));
++        s.repair(action(2), agent(1), 1, 2000);
++        assert_eq!(s.comms, Some(action(2)));
++        s.repair(action(1), agent(1), 0, 2000);
++        s.repair(action(1), agent(2), 0, 3000);
++        assert_eq!(s.lights_ready, 2000 + SABOTAGE_COOLDOWN_MS);
++        s.start(
++            action(3),
++            BrowserSabotageAction::Lights,
++            [3; 32],
++            s.lights_ready - 1,
++        );
++        assert_eq!(s.lights, None);
++        s.start(
++            action(4),
++            BrowserSabotageAction::Lights,
++            [1; 32],
++            s.lights_ready,
++        );
++        assert_eq!(s.lights, None);
++        s.start(
++            action(5),
++            BrowserSabotageAction::Lights,
++            [3; 32],
++            s.lights_ready,
++        );
++        s.repair(action(1), agent(1), 0, s.lights_ready + 1);
++        assert_eq!(s.lights, Some(action(5)));
++        assert!(SabotageState::default().lights.is_none());
++    }
++
++    #[test]
++    fn lockdowns_validate_room_and_reopen_before_cooldown() {
++        let mut s = SabotageState::default();
++        let invalid = BrowserSabotageAction::Doors { room: 255 };
++        let valid = BrowserSabotageAction::Doors { room: 0 };
++        assert!(!s.can_start(invalid, 1000));
++        s.start(action(1), valid, [1; 32], 1000);
++        assert!(!s.can_repair(&action(1), &agent(1), 0, 2000));
++        s.advance(1000 + DOOR_CLOSE_MS - 1);
++        assert!(s.door.is_some());
++        s.advance(1000 + DOOR_CLOSE_MS);
++        assert!(s.door.is_none());
++        assert!(!s.can_start(valid, s.door_ready - 1));
++        assert!(s.can_start(valid, s.door_ready));
++    }
++
++    #[test]
++    fn reactor_requires_two_different_players_with_overlapping_holds() {
++        let mut s = SabotageState::default();
++        s.start(action(1), crisis(CrisisKind::Reactor), [1; 32], 1000);
++        assert!(!s.can_start(crisis(CrisisKind::LifeSupport), 1100));
++        s.repair(action(1), agent(1), 0, 2000);
++        s.repair(action(1), agent(1), 1, 2700);
++        assert!(s.crisis.is_some());
++        s.repair(action(1), agent(2), 0, 5000);
++        assert!(s.crisis.is_some());
++        s.repair(action(1), agent(1), 1, 5300);
++        assert!(s.crisis.is_none());
++        assert_eq!(s.crisis_ready, 5300 + SABOTAGE_COOLDOWN_MS);
++    }
++
++    #[test]
++    fn every_terminal_is_required_and_the_native_deadline_is_exclusive() {
++        for kind in [CrisisKind::LifeSupport, CrisisKind::NavDrift] {
++            let mut s = SabotageState::default();
++            let started = 1000;
++            let ends = started + kind.duration_ms();
++            s.start(action(1), crisis(kind), [1; 32], started);
++            for panel in 0..kind.panels() - 1 {
++                s.repair(action(1), agent(panel), panel, 2000 + i64::from(panel));
++            }
++            assert!(!s.can_repair(&action(1), &agent(9), 0, 3000));
++            assert!(!s.can_repair(&action(2), &agent(9), kind.panels() - 1, 3000));
++            assert!(s.crisis.is_some());
++            s.advance(ends - 1);
++            assert!(s.expired.is_none());
++            assert!(!s.can_repair(&action(1), &agent(9), kind.panels() - 1, ends));
++            s.repair(action(1), agent(9), kind.panels() - 1, ends - 1);
++            s.advance(ends);
++            assert!(s.expired.is_none());
++            assert!(s.crisis.is_none());
++        }
++    }
++
++    #[test]
++    fn meeting_cancels_a_live_crisis_but_cannot_cancel_expiry_or_reopen_a_result() {
++        let mut s = SabotageState::default();
++        let kind = CrisisKind::LifeSupport;
++        s.start(action(1), crisis(kind), [1; 32], 1000);
++        s.open_meeting(2000);
++        assert!(s.crisis.is_none());
++        assert!(!s.can_start(BrowserSabotageAction::Lights, 2001));
++        s.close_meeting(3000);
++        assert!(!s.can_start(crisis(kind), 3000 + SABOTAGE_COOLDOWN_MS - 1));
++        let next = 3000 + SABOTAGE_COOLDOWN_MS;
++        s.start(action(2), crisis(kind), [2; 32], next);
++        let ends = next + kind.duration_ms();
++        s.advance(ends);
++        s.open_meeting(ends + 1);
++        assert_eq!(s.expired.as_ref().map(|e| e.start.clone()), Some(action(2)));
++        assert!(!s.can_repair(&action(2), &agent(1), 0, ends + 1));
++        let ended = SabotageState {
++            ended: true,
++            ..Default::default()
++        };
++        assert!(!ended.can_start(BrowserSabotageAction::Comms, ends + 1));
++    }
++
++    #[test]
++    fn signed_intent_changes_with_scope_action_identity_epoch_and_expiry() {
++        let mut input = BrowserSabotageIntent {
++            round: BrowserSabotageRound {
++                lobby: action(1),
++                role_commit: action(2),
++            },
++            dna: DnaHash::from_raw_32(vec![3; 32]),
++            sender: agent(4),
++            recipient: agent(5),
++            recipient_epoch: 6,
++            issued_at_ms: 7000,
++            expires_at_ms: 15_000,
++            nonce: [8; 16],
++            action: BrowserSabotageAction::Lights,
++            signature: Signature([0; 64]),
++        };
++        assert!(fresh_intent(&input, 7000));
++        assert!(!fresh_intent(&input, 15_000));
++        assert!(!fresh_intent(&input, 5999));
++        let initial = intent_transcript(&input);
++        let digest = request_digest(&input.dna, &input.round, &input.sender, &input.nonce);
++        input.round.lobby = action(9);
++        assert_ne!(intent_transcript(&input), initial);
++        assert_ne!(
++            request_digest(&input.dna, &input.round, &input.sender, &input.nonce),
++            digest
++        );
++        input.round.lobby = action(1);
++        input.round.role_commit = action(9);
++        assert_ne!(intent_transcript(&input), initial);
++        input.round.role_commit = action(2);
++        input.sender = agent(9);
++        assert_ne!(intent_transcript(&input), initial);
++        input.sender = agent(4);
++        input.action = BrowserSabotageAction::Comms;
++        assert_ne!(intent_transcript(&input), initial);
++        input.action = BrowserSabotageAction::Lights;
++        input.recipient_epoch = 0;
++        assert_ne!(intent_transcript(&input), initial);
++        assert!(!fresh_intent(&input, 7000));
++        input.recipient_epoch = 6;
++        input.expires_at_ms += INTENT_TTL_MS;
++        assert_ne!(intent_transcript(&input), initial);
++        assert!(!fresh_intent(&input, 7000));
++    }
++}
+diff --git a/dnas/game/zomes/coordinator/game/src/lib.rs b/dnas/game/zomes/coordinator/game/src/lib.rs
+index 240bece..220447d 100644
+--- a/dnas/game/zomes/coordinator/game/src/lib.rs
++++ b/dnas/game/zomes/coordinator/game/src/lib.rs
+@@ -17,6 +17,8 @@ use hdk::prelude::*;
+ mod rooms;
+ mod browser_lobbies;
+ pub use browser_lobbies::*;
++mod browser_sabotage;
++pub use browser_sabotage::*;
+ mod recipient_keys;
+ use sha2::{Digest, Sha256};
+ 
+@@ -2791,6 +2793,8 @@ pub struct GameStateView {
+     pub crisis: Option<CrisisView>,
+     /// When an impostor may next start a crisis, ms since the epoch; none before the game starts.
+     pub crisis_ready_at: Option<i64>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub browser_sabotage: Option<BrowserSabotageView>,
+     /// I joined this lobby but hold no seat: it filled up first.
+     pub seat_lost: bool,
+ }
+@@ -2814,6 +2818,16 @@ fn result_view(gr: &GameResult) -> ExternResult<GameResultView> {
+         tasks_done: gr.tasks_done,
+         tasks_total: gr.tasks_total,
+         meltdown: match &gr.meltdown {
++            Some(start) if browser_lobby_code_valid(&fetch::<Lobby>(&gr.lobby)?.code) => {
++                let signed = must_get_action(start.clone())?;
++                match &signed.action().data {
++                    ActionData::CreateLink(link) => match decode_browser_sabotage(link.tag.clone()) {
++                        Some(BrowserSabotageEvent::Start { action: BrowserSabotageAction::Crisis { crisis }, .. }) => Some(crisis),
++                        _ => None,
++                    },
++                    _ => None,
++                }
++            }
+             Some(start) => meltdown_kind(start)?,
+             None => None,
+         },
+@@ -3104,6 +3118,11 @@ fn project_game_state(records: Vec<Record>, cell_features: bool) -> ExternResult
+         None => (0, 0, 0, None),
+     };
+ 
++    let browser_sabotage = match (&lobby_hash, &host, &result) {
++        (Some(lobby), Some(host), None) if !cell_features => project_browser_sabotage(lobby, host, &records, now_ms()?)?,
++        _ => None,
++    };
++
+     Ok(GameStateView {
+         me: my_key,
+         is_host,
+@@ -3137,6 +3156,7 @@ fn project_game_state(records: Vec<Record>, cell_features: bool) -> ExternResult
+         doors_ready_at,
+         crisis,
+         crisis_ready_at,
++        browser_sabotage,
+         seat_lost,
+     })
+ }
+diff --git a/dnas/game/zomes/integrity/game_integrity/src/browser_sabotage.rs b/dnas/game/zomes/integrity/game_integrity/src/browser_sabotage.rs
+new file mode 100644
+index 0000000..e9d030d
+--- /dev/null
++++ b/dnas/game/zomes/integrity/game_integrity/src/browser_sabotage.rs
+@@ -0,0 +1,148 @@
++use super::*;
++use imposter_core::CrisisKind;
++
++// Keep the room IDs aligned with the desktop world. Every current room has doors.
++const ROOM_COUNT: u8 = 14;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
++pub enum BrowserSabotageAction {
++    Lights,
++    Comms,
++    Doors { room: u8 },
++    Crisis { crisis: CrisisKind },
++}
++
++impl BrowserSabotageAction {
++    pub fn valid(self) -> bool {
++        !matches!(self, Self::Doors { room } if room >= ROOM_COUNT)
++    }
++
++    pub fn can_repair(self, panel: u8) -> bool {
++        match self {
++            Self::Lights | Self::Comms => panel == 0,
++            Self::Doors { .. } => false,
++            Self::Crisis { crisis } => panel < crisis.panels(),
++        }
++    }
++}
++
++// The base is the exact RoleCommit and the target is its exact Lobby. A start
++// reveals only the host's authorship and a digest with a random nonce preimage.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
++pub enum BrowserSabotageEvent {
++    Start {
++        action: BrowserSabotageAction,
++        request: [u8; 32],
++    },
++    Repair {
++        start: ActionHash,
++        panel: u8,
++    },
++}
++
++pub fn decode_browser_sabotage(tag: LinkTag) -> Option<BrowserSabotageEvent> {
++    let bytes = tag.into_inner();
++    if bytes.len() > 192 {
++        return None;
++    }
++    holochain_serialized_bytes::decode(&bytes).ok()
++}
++
++fn start_link(
++    start: &Action,
++    lobby: &ActionHash,
++    commit: &ActionHash,
++    host: &AgentPubKey,
++) -> ExternResult<Option<BrowserSabotageAction>> {
++    let ActionData::CreateLink(link) = &start.data else {
++        return Ok(None);
++    };
++    let scoped = ScopedLinkType::try_from(LinkTypes::BrowserSabotage)?;
++    if link.zome_index != scoped.zome_index
++        || link.link_type != scoped.zome_type
++        || link.base_address != AnyLinkableHash::from(commit.clone())
++        || link.target_address != AnyLinkableHash::from(lobby.clone())
++        || start.author() != host
++    {
++        return Ok(None);
++    }
++    match decode_browser_sabotage(link.tag.clone()) {
++        Some(BrowserSabotageEvent::Start { action, .. }) if action.valid() => Ok(Some(action)),
++        _ => Ok(None),
++    }
++}
++
++pub(super) fn validate_browser_sabotage(
++    action: &TypedAction<CreateLinkData>,
++) -> ExternResult<ValidateCallbackResult> {
++    let Some(commit) = action.base_address.clone().into_action_hash() else {
++        return invalid("sabotage base must be a RoleCommit action");
++    };
++    let Some(lobby) = action.target_address.clone().into_action_hash() else {
++        return invalid("sabotage target must be a Lobby action");
++    };
++    let (root, host) = get_lobby(&lobby)?;
++    let (roster, author) = get_role_commit(&commit)?;
++    if roster.lobby != lobby
++        || author != host
++        || !browser_lobby_code_valid(&root.code)
++        || action.timestamp() <= must_get_action(commit.clone())?.action().timestamp()
++    {
++        return invalid("sabotage must follow its exact browser Lobby and RoleCommit");
++    }
++    match decode_browser_sabotage(action.tag.clone()) {
++        Some(BrowserSabotageEvent::Start {
++            action: kind,
++            request,
++        }) => {
++            if action.author() != &host || !kind.valid() || request == [0; 32] {
++                return invalid("sabotage starts require the host and a permitted action");
++            }
++        }
++        Some(BrowserSabotageEvent::Repair { start, panel }) => {
++            if !roster.seats.contains(action.author()) {
++                return invalid("repair requires a committed seat");
++            }
++            let signed = must_get_action(start)?;
++            let started = signed.action();
++            let Some(kind) = start_link(started, &lobby, &commit, &host)? else {
++                return invalid("repair must reference a start in the same round");
++            };
++            if action.timestamp() <= started.timestamp() || !kind.can_repair(panel) {
++                return invalid("repair panel or timestamp does not match the start");
++            }
++            if let BrowserSabotageAction::Crisis { crisis } = kind {
++                if action.timestamp().as_millis()
++                    >= started.timestamp().as_millis() + crisis.duration_ms()
++                {
++                    return invalid("crisis repair arrived after the deadline");
++                }
++            }
++        }
++        None => return invalid("invalid browser sabotage event"),
++    }
++    valid()
++}
++
++pub(super) fn validate_browser_meltdown(
++    result: &GameResult,
++    start: &ActionHash,
++    commit: &ActionHash,
++    host: &AgentPubKey,
++    at: Timestamp,
++) -> ExternResult<ValidateCallbackResult> {
++    let signed = must_get_action(start.clone())?;
++    let Some(BrowserSabotageAction::Crisis { crisis }) =
++        start_link(signed.action(), &result.lobby, commit, host)?
++    else {
++        return invalid("browser result must cite the exact round's crisis start");
++    };
++    if result.outcome != GameOutcome::ImpostorsWin
++        || at.as_millis() < signed.action().timestamp().as_millis() + crisis.duration_ms()
++    {
++        return invalid("browser crisis has not reached an impostor victory");
++    }
++    valid()
++}
+diff --git a/dnas/game/zomes/integrity/game_integrity/src/lib.rs b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
+index 1afe2ea..d67e71c 100644
+--- a/dnas/game/zomes/integrity/game_integrity/src/lib.rs
++++ b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
+@@ -23,6 +23,8 @@ mod rooms;
+ pub use rooms::*;
+ mod recipient_keys;
+ pub use recipient_keys::*;
++mod browser_sabotage;
++pub use browser_sabotage::*;
+ 
+ use imposter_core::{
+     impostor_count, outcome as win_outcome, reveal_matches_root, tally, tally_tie_breaker,
+@@ -460,6 +462,7 @@ pub enum LinkTypes {
+     RoomToPointer,
+     RecipientKeyByAgent,
+     BrowserLobbyIndex,
++    BrowserSabotage,
+ }
+ 
+ // ---------------------------------------------------------------- validate
+@@ -483,6 +486,7 @@ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
+             LinkTypes::RoomToPointer => validate_pointer_link(&action),
+             LinkTypes::RecipientKeyByAgent => validate_recipient_key_link(&action),
+             LinkTypes::BrowserLobbyIndex => validate_browser_lobby_link(&action),
++            LinkTypes::BrowserSabotage => validate_browser_sabotage(&action),
+         },
+         FlatOp::Link(OpLink::DeleteLink { .. }) | FlatOp::CreateRecord(OpRecord::DeleteLink { .. }) => {
+             invalid("links are append-only")
+@@ -924,8 +928,8 @@ fn validate_game_result(gr: GameResult, author: &AgentPubKey, at: Timestamp) ->
+     if rc.lobby != gr.lobby {
+         return invalid("the result cites a RoleCommit for a different lobby");
+     }
+-    if browser && (author != &host || gr.meltdown.is_some()) {
+-        return invalid("only the host may finish a browser lobby with its task evidence");
++    if browser && author != &host {
++        return invalid("only the host may finish a browser lobby");
+     }
+     let seats = &rc.seats;
+     let roles = &roles_reveal.roles;
+@@ -1002,6 +1006,7 @@ fn validate_game_result(gr: GameResult, author: &AgentPubKey, at: Timestamp) ->
+         return invalid("claimed task total is not the lobby's target");
+     }
+     if let Some(start) = &gr.meltdown {
++        if browser { return validate_browser_meltdown(&gr, start, &roles_reveal.role_commit, &host, at); }
+         return validate_meltdown(&gr, start, &host, at);
+     }
+     if win_outcome(

@@ -202,6 +202,7 @@ def fixture(args, scratch):
     host_file = scratch / "host.pub"
     config = {
         "mode": "fixture", "frontend": front, "gateway": gateway, "fixtureSpki": spki,
+        "sabotageFixture": bool(args.sabotage_gateway),
         "fixtureSecret": str(paths["admin_secret_file"]), "hostFile": str(host_file),
         "fixtureAdmissionDb": str(paths["gateway_session_db"]),
         "profiles": list(map(str, profiles)), "hwc": str(args.hwc),
@@ -228,7 +229,8 @@ def fixture(args, scratch):
             print(manifest["artifacts"][item], item, flush=True)
         activate_site(paths["static_root"], release_files(release, public))
         gateway_env = {**gateway_environment(public, paths), "RUST_LOG": "warn,h2hc_linker::routes::publish=info"}
-        with service([str(release / GATEWAY), "--address", "127.0.0.1", "--port", "8090"],
+        fixture_gateway = args.sabotage_gateway or release / GATEWAY
+        with service([str(fixture_gateway), "--address", "127.0.0.1", "--port", "8090"],
                      8090, scratch, gateway_env), patch.dict(os.environ, {"SSL_CERT_FILE": str(authority)}):
             with log.open("a") as stream, redirect_stdout(stream):
                 remote_preflight(public, release)
@@ -442,6 +444,8 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
+    cloud.add_argument("--sabotage-gateway", type=lambda path: Path(path).resolve(),
+                       help="use a separately built sabotage gateway only on this disposable fixture")
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
     live.add_argument("--round", action="store_true")

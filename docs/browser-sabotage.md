@@ -1,0 +1,24 @@
+# Browser sabotage
+
+When the private role is verified, an impostor can open **Sabotage** with the button or **Shift+S** on the ship map. Select lights, communications, a room lockdown or a critical crisis. Each control displays its own availability or remaining cooldown. The ship shows shared crisis warnings and a countdown. Near an active repair panel, hold **E** or hold the repair button. Moving or leaving the console interrupts the hold.
+
+| Sabotage | Browser behavior |
+| --- | --- |
+| Lights | Uses the desktop crewmate and impostor vision caps. Hold the Electrical Systems panel to restore it. |
+| Communications | Hides task markers, the task list and the native task counter while it is down. Hold the Communications Array panel to restore them. |
+| Room lockdown | Closes the selected room's existing doors for 10 seconds. The same native door state drives collision and rendering. Door cooldown is 30 seconds after reopening. Living players follow door collision and ghosts retain the desktop movement rules. |
+| Reactor Emergency | Two distinct living players hold separate Reactor Core consoles within the desktop overlap window. Time limit is 45 seconds. |
+| Life Support | Repair both Life Support and Security & Network terminals. Time limit is 45 seconds. |
+| Navigation Drift | Repair all three Forward-zone terminals. Time limit is 60 seconds. |
+
+Lights, communications and crises reuse the desktop 30-second cooldown. Ordinary repairs reuse the 2.5-second hold. The native reactor rule uses the same 1.5-second overlap window. Emergency meetings are blocked while a critical crisis is active. The native projection ends a crisis when a qualifying meeting opens before the deadline. Browser body reporting and authoritative death evidence are being coordinated with the kill feature. The existing desktop paths and timings remain available in the desktop game.
+
+## Build and acceptance
+
+The changes began at gameplay donor `88632f15a76491706b261c238c65e8c4ea3cf89f` and use unified integration `681f74bb7950a3bb97cec1c3569f77d900fba7c7`. The game and HWC pins are `0f7b17592e682a7b7d77e9346528cba69a096cdc` and `0c391226e78769d44ccb4661881ed8998b15f903`. The stock gateway artifact remains `14428255589`, source `9f5eb04b5be12e3e9e7fcc304bd905da1449ade9`, recipe `293563649f7fd18a6bc2e0d1426c31132bf2b8c7`, checksum in `release/browser-alpha/pins.json`.
+
+The disposable fixture uses a separate gateway built from H2HC `cab242d32c988fe5e4e9fd06ebc82ed043541aa2`, the accepted recipe above and `ci/sabotage/apply-gateway.py`. It loads built Chromium and Firefox extensions, the exact packaged hApp, distinct authenticated identities and two Holochain authorities. It checks guest-role activation, wrong identities and scopes, revocation, visibility, communications, collision and reopening, native cooperative repairs, emergency denial, expiry and a second Lobby. Some fixtures call the installed HWC repair boundary directly to verify native evidence. The communications scenario also exercises the keyboard hold at its actual console. Body reports require the browser kill integration.
+
+Movement and local console reach follow the desktop client model. Native repair evidence validates author, phase, console number and start ancestry. It does not prove physical position. Participant clocks and DHT propagation can affect the apparent overlap of reactor holds and whether a timely fix is visible before the host finalizes an expiry. Integrity can verify expiry arithmetic and referenced evidence, but cannot prove the absence of undiscovered repairs. A host that leaves before expiry must reconnect to finalize the round. The browser displays a pending result until it receives a native one.
+
+The stock release package still verifies against the reviewed, role-only gateway pin. Guest activation requires the sabotage gateway candidate and its separate admission capability. Review and genuine mixed-browser evidence are prerequisites for updating the operator package pin. See [browser-sabotage-contract.md](browser-sabotage-contract.md).

@@ -66,7 +66,7 @@ export async function checkMovement(browsers, until) {
   await until(async () => Math.abs((await positions(host))[names[0]][1] + 27.5 - wall) < 1);
 }
 
-async function walk(browser, name, until, waypoints) {
+export async function walk(browser, name, until, waypoints) {
   await browser.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
   const local = async () => {
     const pos = (await positions(browser))?.[name];
