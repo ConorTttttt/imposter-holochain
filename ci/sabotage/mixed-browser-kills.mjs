@@ -68,13 +68,16 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
   }
 
   async function kill(round, victim) {
-    await approach(round, round.impostor, victim);
-    await until(() => browsers[round.impostor].evaluate(name => {
-      const button = document.getElementById('kill-player');
-      return !button.hidden && !button.disabled && button.textContent.includes(name);
-    }, names[victim]));
-    assert.ok(await tap(browsers[round.impostor], 'kill-player'));
-    return all(round, view => own(victim, view)?.dead, 45000);
+    await step('GUEST_IMPOSTOR_WALKS_TO_VICTIM', () => approach(round, round.impostor, victim));
+    await step('GUEST_IMPOSTOR_KILL_CONTROL_READY', () =>
+      until(() => browsers[round.impostor].evaluate(name => {
+        const button = document.getElementById('kill-player');
+        return !button.hidden && !button.disabled && button.textContent.includes(name);
+      }, names[victim]), 45000));
+    await step('GUEST_IMPOSTOR_KILL_CONTROL_CLICKED', () =>
+      until(() => tap(browsers[round.impostor], 'kill-player'), 12000));
+    return step('GUEST_KILL_APPEARS_IN_NATIVE_ROUND', () =>
+      all(round, view => own(victim, view)?.dead, 45000));
   }
 
   await step('KILLS_GENUINE_CHROMIUM_AND_FIREFOX_PROFILES', async () => {
@@ -94,7 +97,6 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     await denied(host, 'start_local_browser_kill', payload);
     await denied(browsers[three.impostor], 'request_browser_kill',
       {...payload, round: {...three.scope, role_commit: three.scope.lobby}});
-    await reconnect(three.impostor, 'KILL_IMPOSTOR', () => denied(browsers[three.impostor], 'request_browser_kill', payload));
   });
   await step('THREE_PLAYERS_GUEST_UI_KILL_NATIVE_PARITY', async () => {
     const victim = three.crew.find(index => index !== 0);
@@ -118,12 +120,14 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
   });
 
   const victim = four.crew.find(index => index !== 0);
-  const body = await step('FOUR_PLAYERS_LIGHTS_DOORS_AND_GUEST_KILL', async () => {
+  const {body, crisis} = await step('FOUR_PLAYERS_LIGHTS_DOORS_AND_GUEST_KILL_DURING_CRISIS', async () => {
     await approach(four, four.impostor, victim);
     await request(four, {kind:'lights'});
     await all(four, view => Boolean(view.browser_sabotage.lights));
     await request(four, {kind:'doors', room:0});
     await all(four, view => view.browser_sabotage.doors.some(door => door.room === 0), 8000);
+    await request(four, {kind:'crisis', crisis:'nav_drift'});
+    await all(four, view => view.browser_sabotage.crisis?.kind === 'nav_drift', 15000);
     const ready = await until(() => browsers[four.impostor].evaluate(name => {
       const button = document.getElementById('kill-player');
       return !button.disabled && button.textContent.includes(name);
@@ -131,9 +135,10 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     assert.ok(ready && await tap(browsers[four.impostor], 'kill-player'));
     const [view] = await all(four, item => own(victim, item)?.dead);
     assert.equal(view.phase, 'playing');
+    assert.equal(view.browser_sabotage.crisis?.kind, 'nav_drift');
     assert.equal(view.bodies.length, 1);
     assert.equal(hash(view.bodies[0].key), agents[victim]);
-    return view.bodies[0];
+    return {body:view.bodies[0], crisis:view.browser_sabotage.crisis};
   });
 
   await step('GHOST_TRAVERSES_WALL_AND_CAN_COMPLETE_CREW_TASK', async () => {
@@ -142,15 +147,16 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     await complete(four, victim);
     await all(four, view => view.tasks_done === 1);
     await denied(browser, 'press_browser_emergency', four.scope.lobby);
+    await denied(browser, 'repair_browser_sabotage', {round:four.scope, start:crisis.start, panel:0});
     await denied(browser, 'report_browser_body',
       {...four.scope, death: body.death});
   });
   await step('LIVE_REPORT_CANCELS_CRISIS_AND_ALL_SEE_ONE_MEETING', async () => {
-    await request(four, {kind:'crisis', crisis:'life_support'});
-    await all(four, view => view.browser_sabotage.crisis?.kind === 'life_support');
+    assert.equal((await state(0, four.lobby)).browser_sabotage.crisis?.kind, 'nav_drift');
     await denied(host, 'press_browser_emergency', four.scope.lobby);
-    await approach(four, 0, victim);
-    await until(() => tap(host, 'report-body'));
+    const reporter = four.crew.find(index => index !== victim && index !== 0);
+    await approach(four, reporter, victim);
+    await until(() => tap(browsers[reporter], 'report-body'));
     const views = await all(four, view => view.phase === 'meeting' && view.bodies.length === 0 &&
       view.active_meeting?.trigger === 'body_report' && view.browser_sabotage.crisis === null);
     const meeting = hash(views[0].active_meeting.meeting);
@@ -167,5 +173,14 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     const views = await all(four, item => item.phase === 'ended' && item.result?.outcome === 'crew_win' &&
       item.result.impostors_alive === 0 && own(four.impostor,item).dead, 75000);
     for (const item of views) assert.deepEqual(item.result, views[0].result);
+  });
+  await step('REVOKED_KILL_IMPOSTOR_DENIED_IN_FRESH_LIVE_ROUND', async () => {
+    const fresh = await guestRound([0,1,3], four);
+    const view = await state(0, fresh.lobby);
+    const payload = {round:fresh.scope, action:{victim_seat:own(0, view).seat, x:1200, y:200}};
+    await reconnect(fresh.impostor, 'KILL_IMPOSTOR', async () => {
+      await denied(browsers[fresh.impostor], 'request_browser_kill', payload);
+      assert.ok((await state(0, fresh.lobby)).players.every(player => !player.dead));
+    });
   });
 }
