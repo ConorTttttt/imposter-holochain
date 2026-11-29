@@ -520,6 +520,7 @@ async function main(config, command) {
     const checks = {
       agents, browsers, dna: config.dna, step, until,
       fourPlayer: ['four-player', 'voice-four'].includes(config.acceptanceSuite),
+      mapOnly: config.acceptanceSuite === 'map',
       interruptRelay: fixture ? async observeOutage => {
         await stopFixtureRelay();
         await observeOutage();
