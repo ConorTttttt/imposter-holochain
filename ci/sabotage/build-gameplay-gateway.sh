@@ -14,6 +14,7 @@ cd "$gateway"
 test "$(git rev-parse HEAD)" = "$upstream"
 test -z "$(git status --porcelain)"
 test "$(rustc --version)" = 'rustc 1.96.1 (31fca3adb 2026-06-26)'
+test "$(cargo --version)" = 'cargo 1.96.1 (356927216 2026-06-26)'
 test "$(rustc -vV | sed -n 's/^host: //p')" = x86_64-unknown-linux-gnu
 printf '%s  Cargo.lock\n' "$lock_sha" | sha256sum --check
 git apply --index "$patch"
@@ -24,6 +25,7 @@ cargo fmt --check
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export SOURCE_DATE_EPOCH=1787933682 LC_ALL=C TZ=UTC
 export CARGO_TARGET_DIR="$gateway/target"
+cargo clean --target-dir "$CARGO_TARGET_DIR"
 cargo build --locked --bin h2hc-linker
 cargo test --locked --lib
 

@@ -149,14 +149,15 @@ jobs:
         with:
           workspaces: ${{ runner.temp }}/sabotage-gateway
           key: browser-sabotage-h2hc
-          cache-on-failure: true
+          cache-targets: false
       - name: Build and test the gameplay gateway from pinned source
         if: env.GAMEPLAY_GATEWAY == 'true'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libclang-dev pkg-config build-essential
-          cp -a sabotage-gateway "$RUNNER_TEMP/sabotage-gateway"
+          mkdir -p "$RUNNER_TEMP/sabotage-gateway"
+          cp -a sabotage-gateway/. "$RUNNER_TEMP/sabotage-gateway/"
           bash ci/sabotage/build-gameplay-gateway.sh "$RUNNER_TEMP/sabotage-gateway" "$RUNNER_TEMP/gameplay-gateway-candidate"
       - uses: actions/upload-artifact@v4
         if: env.GAMEPLAY_GATEWAY == 'true'

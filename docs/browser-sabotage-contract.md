@@ -53,9 +53,9 @@ The gateway's `role_queued_v1` response and the guest's `{sent:true}` value are 
 | --- | --- |
 | Ordinary players | A `BrowserSabotage` link from RoleCommit to Lobby carries the sabotage type and a nonce-derived digest. The host is its author. Repairs publicly identify their authors and precise starts. Gameplay, timing and the final role reveal can support inference. |
 | Host | The host already holds everyone's sealed role assignments. Its HWC verifies the sender and decrypts the exact command. The coordinator checks the signed intent and sealed roster before writing. |
-| Gateway | Observes initiating identity, recipient, operation class, DNA, RoleCommit, seat, epoch, nonce, ciphertext size and timing. It can associate an agent with a sabotage request. The particular command and Lobby inside the ciphertext remain private from the gateway. |
+| Gateway | Observes initiating identity, recipient, operation class, DNA, RoleCommit, seat, epoch, nonce, ciphertext size and timing. It can associate an agent with a sabotage request and trace the public commitment to its Lobby. It does not decrypt the command. Public effects and traffic timing can support inference. |
 | Native validators | Can verify public authorship, action ancestry and the applicable round and timing evidence. The guest intent and private role opening are absent from the public record, so hidden impostor authorization depends on the host path. |
-| Modified client | A guest can observe its own keys and plaintext, and correlate public actions, traffic timing and eventual reveals. Its own valid signature grants neither another agent's session nor the host's native write authority. A compromised host can inspect all guest intents it receives and can abuse its trusted authority. |
+| Modified client | A modified page can correlate its own actions with public effects, timings and reveals. A modified guest extension can read its own plaintext and use its own Lair identity. The host session and host-native write authority remain separate. A compromised host can inspect all guest intents it receives and can abuse its trusted authority. |
 
 ## Revocation boundary
 
