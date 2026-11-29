@@ -5,6 +5,12 @@ import {verifyKeyAttestation} from './wire.mjs';
 const hex=a=>{if(!(a instanceof Uint8Array))throw Error('byte array required');return Array.from(a,b=>b.toString(16).padStart(2,'0')).join('');};
 const hash=(a,label)=>{if(!(a instanceof Uint8Array)||a.length!==39)throw Error(label+' must be full 39-byte hash');return hex(a);};
 const key=x=>`${hash(x.dna,'dna')}:${hash(x.agent,'agent')}`;
+const replayKey=({dna,recipient,sender,commit,messageId})=>{
+ if(!(messageId instanceof Uint8Array)||messageId.length!==16)throw Error('invalid replay message id');
+ // RoleCommit is independently signed. Reused IDs across rounds must fail.
+ hash(commit,'commit');
+ return [hash(dna,'dna'),hash(recipient,'recipient'),hash(sender,'sender'),hex(messageId)].join(':');
+};
 const req=p=>new Promise((resolve,reject)=>{p.onsuccess=()=>resolve(p.result);p.onerror=()=>reject(p.error??Error('IndexedDB request failed'));});
 const done=t=>new Promise((resolve,reject)=>{t.oncomplete=resolve;t.onabort=()=>reject(t.error??Error('IndexedDB transaction aborted'));t.onerror=()=>reject(t.error??Error('IndexedDB transaction failed'));});
 export async function openRoleStore(name='hwc-imposter-private-role-v1'){
@@ -169,13 +175,21 @@ export async function openRoleStore(name='hwc-imposter-private-role-v1'){
      if(old)s.put({...old,revoked:true});
      await finished;
    },
-   async reserve({dna,recipient,sender,commit,messageId}){
-     if(!(messageId instanceof Uint8Array)||messageId.length!==16)throw Error('invalid replay message id');
-     // RoleCommit is independently signed. Reused IDs across rounds must fail.
-     hash(commit,'commit');
-     const id=[hash(dna,'dna'),hash(recipient,'recipient'),hash(sender,'sender'),hex(messageId)].join(':');
+   async reserve(scope){
+     const id=replayKey(scope);
      const t=db.transaction('replay','readwrite',{durability:'strict'}),finished=done(t);
      try{t.objectStore('replay').add({id,receivedAt:Date.now()});await finished;}catch(e){try{t.abort();}catch{}try{await finished;}catch{}throw Error('role delivery replay or persistence failure');}
+   },
+   // Accept identical verified ciphertext again only for native operations
+   // that can recover the existing action without repeating its effect.
+   async reserveGameplay(scope,signature){
+     if(!(signature instanceof Uint8Array)||signature.length!==64)throw Error('invalid signed gameplay frame');
+     const id=replayKey(scope),signedFrame=hex(signature);
+     const t=db.transaction('replay','readwrite',{durability:'strict'}),finished=done(t);
+     const s=t.objectStore('replay'),prior=await req(s.get(id));
+     if(!prior)s.add({id,signedFrame,receivedAt:Date.now()});
+     await finished;
+     if(prior && prior.signedFrame!==signedFrame)throw Error('gameplay nonce already bound to another frame');
    },
  };
 }

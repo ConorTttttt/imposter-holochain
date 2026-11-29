@@ -83,6 +83,28 @@ test('atomic replay insertion persists across DB reopening; concurrent duplicate
  restarted.close();
 });
 
+test('only the same signed gameplay frame can resume a reserved nonce after restart',async()=>{
+ const name='imposter-gameplay-reservation';
+ const scope=replay(dna(91),agent(92),agent(93),commit(94),7);
+ const signed=new Uint8Array(64).fill(4);
+ const other=new Uint8Array(64).fill(5);
+ const first=await openRoleStore(name), second=await openRoleStore(name);
+ await first.reserveGameplay(scope,signed);
+ await Promise.all([
+   second.reserveGameplay(scope,signed),
+   assert.rejects(second.reserveGameplay(scope,other),/already bound/),
+   assert.rejects(first.reserve(scope),/replay/),
+ ]);
+ first.close();second.close();
+ const restarted=await openRoleStore(name);
+ await restarted.reserveGameplay(scope,signed);
+ await assert.rejects(restarted.reserveGameplay({...scope,commit:commit(95)},other),/already bound/);
+ const legacy={...scope,messageId:new Uint8Array(16).fill(8)};
+ await restarted.reserve(legacy);
+ await assert.rejects(restarted.reserveGameplay(legacy,signed),/already bound/);
+ restarted.close();
+});
+
 test('signed attestation is durably pinned only to the active nonextractable cell key',async()=>{
  if(typeof indexedDB==='undefined')throw Error('IndexedDB test harness missing');
  const n='agent2-role-attestation-'+Date.now(),store=await openRoleStore(n);

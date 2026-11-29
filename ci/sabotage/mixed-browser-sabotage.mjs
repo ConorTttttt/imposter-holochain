@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import {setTimeout as delay} from 'node:timers/promises';
 import {names, prepareMovement, walk} from '../alpha-operator/gameplay-checks.mjs';
 
 const participants = [0, 1, 3];
 const raw = value => Array.from(Buffer.from(value.slice(1), 'base64url'));
 const hash = value => 'u' + Buffer.from(Object.values(value)).toString('base64url');
+// Waypoints use the centres of the actual map doors, keeping the avatar
+// clear of the benches and engine machinery.
+const bridgeToComms = [[0, 1200], [1, 465]];
+const commsToSecurity = [[0, 1240], [1, 900], [0, 1060], [1, 1250],
+  [0, 1120], [1, 1410], [0, 850], [1, 1480], [0, 500]];
+const securityToComms = [[0, 850], [1, 1410], [0, 1120], [1, 1250],
+  [0, 1060], [1, 900], [0, 1240], [1, 465]];
+const commsToLifeSupport = [[1, 470], [0, 1930], [1, 720], [0, 2040]];
 
 function game(browser, fn, payload = null) {
   return browser.evaluate(async ({fn, payload}) => {
@@ -109,8 +116,16 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
       return true;
     }, {label, room}), 8000);
   }
-  function repair(round, index, start, panel) {
-    return native(browsers[index], 'repair_browser_sabotage', {round: round.scope, start, panel});
+  function walkTo(index, waypoints) {
+    return walk(browsers[index], names[participants.indexOf(index)], until, waypoints);
+  }
+  async function holdRepair(index, duration = 3300) {
+    const browser = browsers[index];
+    await until(() => browser.evaluate(() => {
+      const button = document.getElementById('use-repair');
+      return !button.hidden && !button.disabled;
+    }), 10000);
+    await browser.holdKey('e', duration);
   }
   function doorPoint(browser, name) {
     return browser.evaluate(name => (window.gameplayObservedPoints[name]?.[1] ?? -1000) + 27.5, name);
@@ -171,17 +186,23 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
         window.sabotageVisionRadius === radius, index === round.impostor ? 220 : 60), 25000);
     }
   });
-  await step('SABOTAGE_LIGHTS_REPAIR_AND_DUPLICATE_DENIAL', async () => {
+  const commsWalker = round.crew.find(index => index !== 0);
+  await step('SABOTAGE_LIGHTS_INSTALLED_EXTENSION_AUTHORIZATION', async () => {
     await denied(browsers[2], 'repair_browser_sabotage', {round: round.scope, start, panel: 0});
     await denied(host, 'repair_browser_sabotage', {round: round.scope, start, panel: 1});
-    await repair(round, 3, start, 0);
+  });
+  await step('SABOTAGE_ELECTRICAL_CONSOLE_KEYBOARD_REPAIR', async () => {
+    await walkTo(commsWalker, [...bridgeToComms, ...commsToSecurity,
+      [1, 1720], [0, 420], [1, 2040], [0, 300]]);
+    await holdRepair(commsWalker);
     await every(round.lobby, view => !view.browser_sabotage.lights, 30000);
+  });
+  await step('SABOTAGE_DUPLICATE_REPAIR_INSTALLED_EXTENSION_DENIAL', async () => {
     await denied(host, 'repair_browser_sabotage', {round: round.scope, start, panel: 0});
   });
-  const commsWalker = round.crew.find(index => index !== 0);
   await step('SABOTAGE_COMMUNICATIONS_CONSOLE_REACHABLE', async () => {
-    const name = names[participants.indexOf(commsWalker)];
-    await walk(browsers[commsWalker], name, until, [[0, 1200], [1, 455], [0, 1420], [1, 425]]);
+    await walkTo(commsWalker, [[0, 420], [1, 1720], [0, 500], [1, 1480],
+      ...securityToComms, [0, 1420], [1, 425]]);
   });
   await step('SABOTAGE_COMMUNICATIONS_UI_AND_STATE', async () => {
     await uiRequest(round, 'Disrupt communications');
@@ -190,8 +211,7 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
       document.getElementById('task-progress').hidden && !document.getElementById('console-tasks').children.length), 15000);
   });
   await step('SABOTAGE_COMMUNICATIONS_KEYBOARD_REPAIR', async () => {
-    await until(() => browsers[commsWalker].evaluate(() => !document.getElementById('use-repair').hidden), 15000);
-    await browsers[commsWalker].holdKey('e', 3200);
+    await holdRepair(commsWalker);
     await every(round.lobby, view => !view.browser_sabotage.comms, 30000);
     for (const index of participants) await until(() => browsers[index].evaluate(() => !document.getElementById('task-progress').hidden), 15000);
   });
@@ -216,36 +236,50 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     await every(round.lobby, ({browser_sabotage: s}) => !s.crisis && s.crisis_ready_at_ms <= s.sampled_at_ms, 45000);
   }
 
-  await step('SABOTAGE_REACTOR_TWO_INDEPENDENT_PLAYERS', async () => {
-    const {start} = await activeCrisis('reactor');
+  const [west, east] = round.crew;
+  await step('SABOTAGE_REACTOR_TWO_KEYBOARD_CONSOLES', async () => {
+    await Promise.all([
+      walkTo(west, [[1, 465], ...commsToSecurity, [1, 1720], [0, 270]]),
+      walkTo(east, [[1, 465], ...commsToSecurity, [1, 1720], [0, 650], [1, 1900], [0, 735]]),
+    ]);
+    await activeCrisis('reactor');
     await denied(host, 'press_browser_emergency', round.scope.lobby);
     await request(round, {kind: 'crisis', crisis: 'nav_drift'}).catch(() => {});
     assert.equal((await state(0, round.lobby)).browser_sabotage.crisis.kind, 'reactor');
     assert.ok((await state(0, round.lobby)).browser_sabotage.expired_crisis == null);
-    const press = async (index, panel) => {
-      for (let attempt = 0; attempt < 9; attempt++) {
-        if (!(await state(index, round.lobby)).browser_sabotage.crisis) return;
-        await repair(round, index, start, panel).catch(() => {});
-        await delay(900);
-      }
-    };
-    await Promise.all([press(round.crew[0], 0), press(round.crew[1], 1)]);
+    await Promise.all([holdRepair(west, 6500), holdRepair(east, 6500)]);
     await every(round.lobby, item => !item.browser_sabotage.crisis && !item.browser_sabotage.expired_crisis);
   });
 
-  for (const [kind, count] of [['life_support', 2], ['nav_drift', 3]]) {
-    await step(`SABOTAGE_${kind.toUpperCase()}_ALL_TERMINALS`, async () => {
-      await readyForCrisis();
-      const {start} = await activeCrisis(kind);
-      await repair(round, round.crew[0], start, 0);
-      await every(round.lobby, item => item.browser_sabotage.crisis?.panels[0]);
-      await denied(host, 'repair_browser_sabotage', {round: round.scope, start, panel: 0});
-      for (let panel = 1; panel < count; panel++) {
-        await repair(round, round.crew[panel % 2], start, panel);
-      }
-      await every(round.lobby, item => !item.browser_sabotage.crisis && !item.browser_sabotage.expired_crisis);
-    });
-  }
+  await step('SABOTAGE_LIFE_SUPPORT_TWO_KEYBOARD_TERMINALS', async () => {
+    await Promise.all([
+      walkTo(west, [[0, 500], [1, 1530], [0, 380]]),
+      walkTo(east, [[1, 1720], [0, 500], [1, 1480], ...securityToComms, ...commsToLifeSupport]),
+    ]);
+    await readyForCrisis();
+    const {start} = await activeCrisis('life_support');
+    await holdRepair(east);
+    await every(round.lobby, item => item.browser_sabotage.crisis?.panels[0]);
+    await denied(host, 'repair_browser_sabotage', {round: round.scope, start, panel: 0});
+    await holdRepair(west);
+    await every(round.lobby, item => !item.browser_sabotage.crisis && !item.browser_sabotage.expired_crisis);
+  });
+
+  await step('SABOTAGE_NAV_DRIFT_THREE_KEYBOARD_TERMINALS', async () => {
+    await Promise.all([
+      walkTo(west, [[0, 500], [1, 1480], ...securityToComms,
+        [0, 1200], [1, 110], [0, 1380]]),
+      walkTo(east, [[0, 1930], [1, 520], [0, 1830]]),
+    ]);
+    await readyForCrisis();
+    await activeCrisis('nav_drift');
+    await Promise.all([holdRepair(west), holdRepair(east)]);
+    await every(round.lobby, item => item.browser_sabotage.crisis?.panels[0] &&
+      item.browser_sabotage.crisis.panels[2]);
+    await walkTo(west, [[0, 1200], [1, 450], [0, 610], [1, 530]]);
+    await holdRepair(west);
+    await every(round.lobby, item => !item.browser_sabotage.crisis && !item.browser_sabotage.expired_crisis);
+  });
 
   const expired = await step('SABOTAGE_NATIVE_DEADLINE_AND_IMPOSTOR_VICTORY', async () => {
     await readyForCrisis();
