@@ -11,6 +11,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
 PINS = json.loads((HERE / "pins.json").read_text())
+COMPLETE_GATEWAY = json.loads((HERE / "complete-gateway.json").read_text())
 APP_ID = "imposter-browser-poc"
 HAPP = f"frontend/{APP_ID}.happ"
 DNA = "backend/game.dna"
@@ -22,6 +23,12 @@ FILES = {
     "config/Caddyfile.example", "config/pins.json", "docs/browser-unified-release.md", "docs/browser-extended-release.md",
     "frontend/deployment.json", "config/public.example.json", "config/operator.example.json",
 } | {f"frontend/{name}" for name in SETUP}
+COMPLETE_FILES = {
+    "config/complete-gateway.json": HERE / "complete-gateway.json",
+    "config/coturn.conf.example": HERE / "coturn.conf.example",
+    "config/voice.env.example": HERE / "voice.env.example",
+    "docs/browser-complete-release.md": HERE.parents[1] / "docs/browser-complete-release.md",
+}
 SECRET_MARKERS = re.compile(
     rb"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{25,}"
 )
@@ -74,7 +81,7 @@ def check_identity(deployment):
             "Seed does not bind the supplied host identity")
 
 
-def check_extension(path):
+def check_extension(path, *, firefox=False):
     with ZipFile(path) as archive:
         names = set()
         allowed_dirs = {"assets", "background", "content", "icons", "inject", "lib", "offscreen", "popup"}
@@ -91,9 +98,26 @@ def check_extension(path):
             names.add(member.filename)
             verify_public_bytes(archive.read(member), member.filename)
         manifest = json.loads(archive.read("manifest.json"))
-        require(manifest["manifest_version"] == 3 and manifest["background"]["service_worker"]
-                == "background/index.js" and "background/index.js" in names,
-                "Expected HWC Chromium Manifest V3 service worker")
+        require(manifest["manifest_version"] == 3 and "background/index.js" in names,
+                "Expected HWC Manifest V3 background")
+        if firefox:
+            require(manifest["background"] == {"scripts": ["background/index.js"]}
+                    and manifest.get("browser_specific_settings", {}).get("gecko", {}).get("id"),
+                    "Expected Firefox background script and Gecko add-on ID")
+            require("offscreen" not in manifest.get("permissions", [])
+                    and not {"offscreen/offscreen.html", "offscreen/offscreen.js",
+                             "offscreen/sqlite-worker.js"} & names,
+                    "Chromium offscreen dependencies in Firefox package")
+            expected = {
+                "content/index.js", "inject/index.js", "offscreen/ribosome-worker.js",
+                "offscreen/sqlite3.wasm", "popup/index.html",
+            } | set(manifest.get("icons", {}).values())
+            require(expected <= names, f"Missing Firefox assets {sorted(expected - names)}")
+            require(archive.read("offscreen/sqlite3.wasm").startswith(b"\0asm\1\0\0\0"),
+                    "Invalid SQLite WebAssembly asset")
+            return manifest.get("version")
+        require(manifest["background"].get("service_worker") == "background/index.js",
+                "Expected HWC Chromium service worker")
         return manifest["version"]
 
 
@@ -108,18 +132,14 @@ def archive_extension(source, path):
                 archive.writestr(member, child.read_bytes(), ZIP_DEFLATED, compresslevel=9)
 
 
-def checksums(root):
-    return "".join(f"{digest(root / item)}  {item}\n" for item in sorted(FILES | {"release-manifest.json"}))
+def checksums(root, files):
+    return "".join(f"{digest(root / item)}  {item}\n" for item in sorted(files | {"release-manifest.json"}))
 
 
 def candidate_gateway(pins, binary):
-    require(isinstance(pins, dict) and set(pins) == {"upstream_commit", "recipe_commit",
-            "overlay_sha256", "source_tree", "rust_version", "sha256"}, "Candidate gateway metadata differs")
-    require(pins["upstream_commit"] == "cab242d32c988fe5e4e9fd06ebc82ed043541aa2"
-            and pins["recipe_commit"] == PINS["gateway"]["recipe_commit"]
+    require(pins == COMPLETE_GATEWAY["pins"], "Reviewed candidate gateway pins differ")
+    require(pins["recipe_commit"] == PINS["gateway"]["recipe_commit"]
             and pins["overlay_sha256"] == digest(HERE.parents[1] / "ci/sabotage/gameplay-gateway.patch")
-            and re.fullmatch(r"[0-9a-f]{40}", pins["source_tree"])
-            and pins["rust_version"] == "1.96.1"
             and pins["sha256"] == digest(binary), "Candidate gateway source or executable pin differs")
     return pins
 
@@ -132,32 +152,37 @@ def verify(root, expected_commit, identity="OPERATOR_SUPPLIED_PUBLIC_INPUT", *, 
             actual.add(member.relative_to(root).as_posix())
         else:
             require(member.is_dir(), "Unexpected release entry")
-    require(actual == FILES | {"release-manifest.json", "SHA256SUMS"}, "Release file inventory differs")
     if manifest_sha256 is not None:
         require(re.fullmatch(r"[0-9a-f]{64}", manifest_sha256)
                 and digest(root / "release-manifest.json") == manifest_sha256,
                 "Release manifest differs from the operator's trusted checksum")
-    require((root / "SHA256SUMS").read_text() == checksums(root), "Release checksums differ")
     manifest = load(root / "release-manifest.json")
     expected_fields = {"schema_version", "release_commit", "pins", "identity_provenance",
                        "external_network_acceptance", "artifacts", "game", "toolchain", "extension_version"}
     pins = load(root / "config/pins.json")
     gateway = pins.get("candidate_gateway")
     expected_pins = PINS
+    files = FILES
     if gateway is not None:
+        files = FILES | set(COMPLETE_FILES)
         require(identity == "EPHEMERAL_CI_ONLY" or manifest_sha256 is not None,
                 "The candidate gateway requires an independently recorded release manifest checksum")
         expected_pins = {**PINS, "candidate_gateway": candidate_gateway(gateway, root / GATEWAY)}
+        for item, source in COMPLETE_FILES.items():
+            require(digest(root / item) == digest(source), f"Release template differs: {item}")
+    require(actual == files | {"release-manifest.json", "SHA256SUMS"}, "Release file inventory differs")
+    require((root / "SHA256SUMS").read_text() == checksums(root, files), "Release checksums differ")
     require(set(manifest) == expected_fields and manifest["schema_version"] == 1
             and manifest["release_commit"] == expected_commit and manifest["pins"] == expected_pins and pins == expected_pins
             and manifest["identity_provenance"] == identity
             and manifest["external_network_acceptance"] == "NOT EXECUTED", "Release provenance differs")
-    require(manifest["artifacts"] == {item: digest(root / item) for item in sorted(FILES)},
+    require(manifest["artifacts"] == {item: digest(root / item) for item in sorted(files)},
             "Manifest artifact hashes differ")
     require(manifest["toolchain"]["node"] == PINS["node_version"] and
             manifest["toolchain"]["holochain"] == "0.7.0", "Build toolchain pin differs")
     require(digest(root / GATEWAY) == (gateway or PINS["gateway"])["sha256"], "Gateway executable pin differs")
     require(check_extension(root / EXTENSION) == manifest["extension_version"], "Extension version differs")
+    check_extension(root / "firefox-desktop-hwc.zip", firefox=True)
     deployment = load(root / "frontend/deployment.json")
     check_identity(deployment)
     require(set(deployment) == {"schema_version", "app_id", "host_agent_pub_key", "dna_hash",
@@ -168,7 +193,7 @@ def verify(root, expected_commit, identity="OPERATOR_SUPPLIED_PUBLIC_INPUT", *, 
             "Public deployment metadata differs from the verified bundle")
     for template in ("public.example.json", "operator.example.json"):
         require(load(root / "config" / template) == load(HERE / template), "Unexpected config template")
-    for item in FILES | {"release-manifest.json"}:
+    for item in files | {"release-manifest.json"}:
         if Path(item).suffix in {".html", ".js", ".json"}:
             verify_public_bytes((root / item).read_bytes(), item)
     return manifest
@@ -177,8 +202,10 @@ def verify(root, expected_commit, identity="OPERATOR_SUPPLIED_PUBLIC_INPUT", *, 
 def assemble(args):
     require(re.fullmatch(r"[0-9a-f]{40}", args.release_commit), "Invalid release source commit")
     pins = PINS
+    files = FILES
     if getattr(args, "candidate_gateway_pins", None):
         pins = {**PINS, "candidate_gateway": candidate_gateway(load(args.candidate_gateway_pins), args.gateway)}
+        files = FILES | set(COMPLETE_FILES)
     native = load(args.native / "deployment.json")
     expected_native_identity = {
         "OPERATOR_SUPPLIED_PUBLIC_INPUT": "UNVERIFIED_OPERATOR_INPUT",
@@ -207,14 +234,19 @@ def assemble(args):
                                (HERE / "operator.example.json", "config/operator.example.json")]:
             shutil.copyfile(source, root / target)
         from deploy import proxy_config
+        complete = "candidate_gateway" in pins
+        movement_port, gateway_port = (8095, 8096) if complete else (8092, 8090)
         caddy = proxy_config({"frontend_origin": "{$IMPOSTER_FRONTEND_ORIGIN}",
                               "gateway_origin": "{$IMPOSTER_GATEWAY_ORIGIN}"},
-                             {"static_root": Path("{$IMPOSTER_STATIC_ROOT}")}, 8092)
+                             {"static_root": Path("{$IMPOSTER_STATIC_ROOT}")},
+                             movement_port, gateway_port)
         (root / "config/Caddyfile.example").write_text(caddy)
         (root / GATEWAY).chmod(0o755)
         require(native["dna_bundle_sha256"] == digest(root / DNA), "Native DNA bytes changed")
         archive_extension(args.extension, root / EXTENSION)
-        if "candidate_gateway" in pins:
+        if complete:
+            for item, source in COMPLETE_FILES.items():
+                shutil.copyfile(source, root / item)
             dump(root / "config/pins.json", pins)
         else:
             shutil.copyfile(HERE / "pins.json", root / "config/pins.json")
@@ -226,9 +258,9 @@ def assemble(args):
             "toolchain": {"node": args.node_version, "npm": args.npm_version, "holochain": "0.7.0"},
             "extension_version": check_extension(root / EXTENSION),
             "game": {**deployment, "dna_bundle_sha256": native["dna_bundle_sha256"]},
-            "artifacts": {item: digest(root / item) for item in sorted(FILES)},
+            "artifacts": {item: digest(root / item) for item in sorted(files)},
         })
-        (root / "SHA256SUMS").write_text(checksums(root))
+        (root / "SHA256SUMS").write_text(checksums(root, files))
         verify(root, args.release_commit, args.identity, manifest_sha256=digest(root / "release-manifest.json"))
         # Reserve the output name atomically before moving files into it.
         args.out.mkdir()
