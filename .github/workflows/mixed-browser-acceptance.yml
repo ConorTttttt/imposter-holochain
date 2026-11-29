@@ -51,7 +51,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libclang-dev pkg-config build-essential
           git fetch --no-tags origin "$(jq -er .gateway.recipe_commit release/browser-alpha/pins.json)"
-          cp -a sabotage-gateway "$RUNNER_TEMP/sabotage-gateway"
+          mkdir -p "$RUNNER_TEMP/sabotage-gateway"
+          cp -a sabotage-gateway/. "$RUNNER_TEMP/sabotage-gateway/"
           bash ci/sabotage/build-gateway.sh "$RUNNER_TEMP/sabotage-gateway" "$RUNNER_TEMP/candidate-gateway"
       - uses: actions/upload-artifact@v4
         with:
