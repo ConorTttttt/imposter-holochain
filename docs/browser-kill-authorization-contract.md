@@ -15,13 +15,33 @@ The kill feature extends the restricted gameplay transport from [sabotage PR #14
 
 The HPKE info is `imposter.h2hc.kill/hpke-v1`. The 113-byte plaintext is the raw 39-byte Lobby action, 10-byte payload, and 64-byte Ed25519 signature. The signed transcript is `IMPOSTER-HWC-KILL\x00\x01` followed by the raw DNA, Lobby, RoleCommit, sender and recipient hashes, attacker seat (u16), key epoch (u64), issue and expiration milliseconds (i64), request ID (16 bytes), and canonical payload. The payload is victim seat (u16), x (i32) and y (i32), with coordinates in integer map pixels within the ship bounds. Integers use big-endian encoding. Frames expire within 10 seconds. The kill and sabotage transcripts, outer operation bytes and HPKE contexts differ.
 
-## Retry and ordering
+## Recovery
 
-A guest retry for the same target while the frame is fresh reuses the original signed frame. The durable replay ledger accepts an existing reservation for recovery only when the entire outer signature matches. Each native guest kill binds its receipt digest to the complete signed transcript. The coordinator looks for that receipt on the host source chain before applying live phase, victim and cooldown checks. A retry after a successful commit can recover its existing action, including when the same Lobby has ended. If the first attempt never committed, the fresh exact request still has to pass every native check. After expiration or a Lobby change, clients recover the public outcome from native state.
+| Interruption point | Recovery |
+| --- | --- |
+| After nonce reservation, before native commit | The durable reservation binds the nonce to the entire outer signature. The exact fresh frame can enter the receiver again and must pass the current lease, key, round and native authorization checks before it can write. |
+| After native commit, before receiver completion | The public death is also the receipt. Its opaque digest binds the complete signed intent. The host looks up the receipt on its source chain ahead of the live phase, victim and cooldown checks, and can repair its Lobby index and return the original action. A fresh eligible frame can recover the action at the receiver even if that same selected Lobby has ended. |
+| After expiry, recipient-key rotation or a Lobby switch | Read public native history by the original Lobby. The ordinary guest page sends only in a playing round. Its `{sent:true}` means the gateway send completed, and the death projection supplies the gameplay outcome. |
 
-The browser currently seats one impostor. Cooldown follows the latest of the RoleCommit, last meeting resolution, and last native death, so no stable attacker identifier is needed. The host computes parity, task completion, and elimination from observed evidence and uses crisis expiry if the ordinary win check has no outcome. The host's chain permits one terminal result per Lobby. Kill authorization checks both local chain state and the round projection before writing.
+The guest runtime reuses its pending signed frame for a fresh retry of the same target with a matching recipient key. The reservation stores the signature needed to match that retry. The sender's pending frame is held in memory and public history remains the recovery route after sender runtime replacement.
 
-Host progression processes an observed report only while the round is playing, the reporter is still alive, the body is still present, and no terminal result is due. Two reporters can independently submit requests for the same body. One host-authored meeting consumes it, and native integrity rejects another consumption on the same source chain. The same host chain serializes death, body-meeting, and terminal writes. Emergency meetings retain the existing integration rules and can be in flight on another agent's chain. DHT observation lag can delay a report long enough for a crisis to expire or for another event to clear the body.
+## Native event ordering
+
+The host source chain orders deaths, accepted body meetings, ejections and terminal results. Integrity walks the preceding immutable chain segment for duplicate death by victim or receipt, repeat consumption of an exact death, and prior `GameResult` in the same Lobby. This guarantee is scoped to the valid host chain. Coordinator checks also merge relevant local records with indexed DHT evidence and use strict chain writes. Cross-author emergency meetings, reports, repairs and tasks may arrive at different times on different authorities.
+
+| Interaction | Effective ordering |
+| --- | --- |
+| Kill and kill | One eligible exact request produces a death. The same receipt recovers it. A different request must pass liveness and the shared cooldown, which follows the latest of the RoleCommit, meeting resolution and native death in the one-impostor browser round. |
+| Kill and emergency meeting | The kill checks the active meeting in the host's observed view. A guest-authored emergency can be in flight on another source chain. A meeting clears bodies at or before its native timestamp. |
+| Kill and body report | The report names an exact committed death and a living reporter. The host checks the reporter and body again at consumption. Separate agents can file requests for the same body, and one initial host meeting can consume it. |
+| Kill and crisis expiry | An active crisis permits a kill. The coordinator rejects a kill when the projected crisis is already expired at its sampled execution time. The sabotage timeline advances deadlines before applying entries at their native timestamp, with action hash used as the tie-breaker. |
+| Repair and crisis expiry | Native repair requires a currently eligible living seat and exact active start and panel. The projection treats a repair timestamped at the deadline as too late. A qualifying earlier repair can affect the projection when observed, and a committed terminal result remains authoritative. Death releases Reactor holds. |
+| Body report and emergency meeting | An already observed meeting can prevent report consumption or clear the body. Emergency calls are blocked during an observed active or expired critical crisis. A body meeting cancels a crisis only if the host opens it before the deadline. |
+| Ejection and kill | A visible meeting blocks kills. Native ejection changes the same life projection and the meeting resolution resets the kill cooldown. A stale browser may display the old state until the ejection enters its native view. |
+| Final task and parity | For the evidence observed at finalization, task completion or removal of the last impostor takes precedence over parity. An ordinary result takes precedence over crisis expiry, followed by report progression when play can continue. |
+| Multiple terminal attempts | The host returns an existing result for the exact Lobby. Native integrity permits one `GameResult` on that host chain. Late evidence can change a provisional projection before finalization. |
+
+Identical observed sabotage evidence gives the same timeline order. DHT delivery determines when each client has that evidence and when the host can act on it. A timely guest report or repair can arrive too late to affect host progression. The ordering contract uses native observations and source-chain ancestry, with the committed result settling the outcome.
 
 ## Trust boundaries
 
