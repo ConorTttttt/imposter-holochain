@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player, kills, map]
+        suite: [unified, sabotage, four-player, kills, map, voice, voice-four]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:

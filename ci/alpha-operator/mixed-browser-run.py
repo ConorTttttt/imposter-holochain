@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -14,10 +15,12 @@ import secrets
 from shutil import copyfile, which
 import signal
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import wave
 from unittest.mock import patch
 from zipfile import BadZipFile, ZipFile
 
@@ -211,6 +214,14 @@ def fixture(args, scratch):
         "chromiumExtension": str(args.hwc / "packages/extension/dist-chrome"),
         "firefoxExtension": str(args.firefox / "packages/extension/dist-firefox"),
     }
+    if args.suite in ("voice", "voice-four"):
+        tone = scratch / "synthetic.wav"
+        with wave.open(str(tone), "wb") as samples:
+            samples.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            cycle = b"".join(struct.pack("<h", round(10000 * math.sin(2 * math.pi * n / 100)))
+                             for n in range(100))
+            samples.writeframes(cycle * 480)
+        config["voiceFixture"] = str(tone)
     with service([str(args.caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
                  front_port, scratch, caddy_env):
         launch("bootstrap", config, scratch, args.report)
@@ -451,7 +462,7 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
-    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills", "map"], default="unified")
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills", "map", "voice", "voice-four"], default="unified")
     cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
