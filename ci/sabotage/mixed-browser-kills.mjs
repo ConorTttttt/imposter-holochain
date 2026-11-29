@@ -5,8 +5,8 @@ import {raw, hash, native, denied, tap} from './mixed-browser-sabotage.mjs';
 const names = ['Map Host', 'Map Chrome', 'Map Chrome B', 'Map Firefox'];
 const spawn = [[1200,200],[1120,170],[1280,170],[1060,230]];
 
-export async function acceptBrowserKills({agents, browsers, step, until, reconnect, mapOnly = false}) {
-  const [host] = browsers;
+export async function acceptBrowserKills({agents, browsers, step, until, reconnect, restart, mapOnly = false}) {
+  let [host] = browsers;
   const state = (index, lobby) => native(browsers[index], 'get_browser_game_state', raw(lobby));
   const own = (index, view) => view.players.find(row => hash(row.key) === agents[index]);
   const all = (round, check, timeout) => until(async () => {
@@ -217,14 +217,47 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     await denied(browsers[three.impostor], 'request_browser_kill',
       {...payload, round: {...three.scope, role_commit: three.scope.lobby}});
   });
-  await step('THREE_PLAYERS_GUEST_UI_KILL_NATIVE_PARITY', async () => {
-    const victim = three.crew.find(index => index !== 0);
-    await kill(three, victim);
+  const victim3 = three.crew.find(index => index !== 0);
+  await kill(three, victim3);
+  const [beforeRestart] = await step('THREE_PLAYERS_GUEST_UI_KILL_NATIVE_PARITY', async () => {
     const views = await all(three, view => view.phase === 'ended' &&
       view.result?.outcome === 'impostors_win' && view.result.impostors_alive === 1 && view.result.crew_alive === 1);
-    for (const view of views) assert.deepEqual(view.result, views[0].result);
+    for (const view of views) {
+      assert.deepEqual(view.result, views[0].result);
+      assert.equal(view.bodies.length, 1);
+      assert.equal(hash(view.bodies[0].key), agents[victim3]);
+      assert.deepEqual(view.bodies[0].death, views[0].bodies[0].death);
+    }
     await denied(browsers[three.impostor], 'request_browser_kill', {round: three.scope,
       action: {victim_seat: own(0, views[0]).seat, x: 1200, y: 200}});
+    return views;
+  });
+
+  await step('KILL_HOST_EXTENSION_RESTART_PRESERVES_NATIVE_DEATH_AND_RESULT', async () => {
+    // The host extension processed the guest kill. Relaunch Chromium with the
+    // same persistent profile and require its installed Lair identity and DNA.
+    await restart(0, 'KILL_HOST');
+    host = browsers[0];
+    await until(() => host.evaluate(() =>
+      document.getElementById('connection-state').dataset.status === 'ready'));
+    assert.deepEqual(await native(host, 'get_selected_browser_lobby'), three.scope.lobby);
+    await prepareMovement(host, names[0]);
+
+    const assertCommittedDeath = async () => {
+      const afterRestart = await state(0, three.lobby);
+      assert.equal(hash(afterRestart.browser_sabotage.role_commit), three.commit);
+      assert.ok(own(victim3, afterRestart).dead);
+      assert.deepEqual(afterRestart.result, beforeRestart.result);
+      assert.deepEqual(afterRestart.bodies, beforeRestart.bodies);
+    };
+    await assertCommittedDeath();
+
+    // A fresh signed-frame retry after a lost response is covered in receiver
+    // tests. The ended round must reject a new request for the same target.
+    const originalBody = beforeRestart.bodies[0];
+    await denied(browsers[three.impostor], 'request_browser_kill', {round: three.scope,
+      action: {victim_seat: own(victim3, beforeRestart).seat, x: originalBody.at.x, y: originalBody.at.y}});
+    await assertCommittedDeath();
   });
 
   const four = await step('FOUR_PLAYERS_FRESH_COMMIT_AND_NO_OLD_DEATHS', async () => {
