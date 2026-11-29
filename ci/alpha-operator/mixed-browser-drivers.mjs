@@ -12,7 +12,9 @@ export async function launchChromium(config, profile) {
     args.push(`--ignore-certificate-errors-spki-list=${config.fixtureSpki}`);
   }
   if (config.voiceFixture) args.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
-    '--use-file-for-fake-audio-capture=' + config.voiceFixture);
+    '--use-file-for-fake-audio-capture=' + config.voiceFixture,
+    // The throwaway browsers run on one machine. They can use local host candidates directly.
+    '--disable-features=WebRtcHideLocalIpsWithMdns');
   const context = await chromium.launchPersistentContext(profile, {
     channel: 'chromium', headless: true, args,
   });
@@ -59,6 +61,7 @@ export async function launchFirefox(config, profile) {
         ...(config.voiceFixture ? {
           'media.navigator.streams.fake': true,
           'media.navigator.permission.disabled': true,
+          'media.peerconnection.ice.obfuscate_host_addresses': false,
         } : {}),
       },
     },

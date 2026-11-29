@@ -157,8 +157,10 @@ export class BrowserVoice {
       socket.onmessage = event => {
         if (this.socket === socket) void this.receive(socket, event.data);
       };
-      socket.onclose = () => {
-        if (this.socket === socket) this.disconnect();
+      socket.onclose = event => {
+        if (this.socket !== socket) return;
+        if (event.code === 1008) this.stopMic();
+        this.disconnect();
       };
     }
     for (const remote of this.roster.values()) {
@@ -349,7 +351,20 @@ export class BrowserVoice {
       .map(async peer => {
         const stats = await peer.pc.getStats();
         let sent = 0, received = 0, bytesSent = 0, bytesReceived = 0;
+        let selectedPair: string | undefined;
+        let nominatedPair: string | undefined;
+        const pairs = new Map<string, { localCandidateId: string; remoteCandidateId: string }>();
+        const candidates = new Map<string, string>();
         stats.forEach(stat => {
+          if (stat.type === "local-candidate" || stat.type === "remote-candidate") {
+            if (["host", "srflx", "prflx", "relay"].includes(stat.candidateType))
+              candidates.set(stat.id, stat.candidateType);
+          }
+          if (stat.type === "transport" && stat.selectedCandidatePairId) selectedPair = stat.selectedCandidatePairId;
+          if (stat.type === "candidate-pair") {
+            pairs.set(stat.id, stat);
+            if (stat.nominated && stat.state === "succeeded") nominatedPair = stat.id;
+          }
           if ((stat.kind ?? stat.mediaType) !== "audio") return;
           if (stat.type === "outbound-rtp") {
             sent += stat.packetsSent ?? 0;
@@ -359,9 +374,18 @@ export class BrowserVoice {
             bytesReceived += stat.bytesReceived ?? 0;
           }
         });
-        return { sent, received, bytesSent, bytesReceived, establishmentMs: peer.connectedInMs, rms: this.rms(peer) * this.output.gain.value };
+        const pair = pairs.get(selectedPair ?? nominatedPair ?? "");
+        return { sent, received, bytesSent, bytesReceived, establishmentMs: peer.connectedInMs,
+          rms: this.rms(peer) * this.output.gain.value,
+          localCandidate: pair && candidates.get(pair.localCandidateId) || null,
+          remoteCandidate: pair && candidates.get(pair.remoteCandidateId) || null };
+
       }));
-    return { peers, signalling: this.connected, mic: this.micOn, muted: this.muted,
+    const connections = [...this.peers.values()].map(peer => ({
+      state: peer.pc.connectionState, ice: peer.pc.iceConnectionState, gathering: peer.pc.iceGatheringState,
+      signalling: peer.pc.signalingState,
+    }));
+    return { peers, connections, discovered: this.roster.size, signalling: this.connected, mic: this.micOn, muted: this.muted,
       deafened: this.deafened, effectiveVolume: this.deafened ? 0 : this.volume,
       audioRunning: this.context.state === "running", negotiationErrors: this.negotiationErrors };
   }

@@ -135,6 +135,11 @@ jobs:
           gh release download v2.10.2 -R caddyserver/caddy -p caddy_2.10.2_linux_amd64.tar.gz -D "$RUNNER_TEMP"
           printf '%s  %s\n' 747df7ee74de188485157a383633a1a963fd9233b71fbb4a69ddcbcc589ce4e2cc82dacf5dbbe136cb51d17e14c59daeb5d9bc92487610b0f3b93680b2646546 "$RUNNER_TEMP/caddy_2.10.2_linux_amd64.tar.gz" | sha512sum --check
           tar -xzf "$RUNNER_TEMP/caddy_2.10.2_linux_amd64.tar.gz" -C "$RUNNER_TEMP" caddy
+      - name: Install disposable TURN fixture (${{ matrix.suite }})
+        if: matrix.suite == 'voice' || matrix.suite == 'voice-four'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coturn
       - name: Build the uninstrumented browser extensions
         run: |
           bash release/browser-alpha/build-extension.sh hwc

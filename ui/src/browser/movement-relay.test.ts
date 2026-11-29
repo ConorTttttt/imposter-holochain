@@ -174,4 +174,13 @@ test("voice routes audio negotiation only to current authenticated sessions in t
   const senderClose = once(sender.socket, "close");
   sender.socket.send(JSON.stringify({ ...frame, lobby: otherLobby }));
   assert.equal((await senderClose)[0], 1008);
+  const invalid = await connect(alice, lobby);
+  const invalidClose = once(invalid.socket, "close");
+  invalid.socket.send(JSON.stringify({ ...frame, sdp: frame.sdp.replace("m=audio", "m=video") }));
+  assert.equal((await invalidClose)[0], 1008);
+
+  const flood = await connect(alice, lobby);
+  const floodClose = once(flood.socket, "close");
+  for (let i = 0; i < 128; i++) flood.socket.send(JSON.stringify(frame));
+  assert.equal((await floodClose)[0], 1008);
 });
