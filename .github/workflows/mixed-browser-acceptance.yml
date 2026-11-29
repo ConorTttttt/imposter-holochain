@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player, kills]
+        suite: [unified, sabotage, four-player, kills, map]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -166,6 +166,7 @@ jobs:
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-unified.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-sabotage.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-death.patch"
+          git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-medbay.patch"
           cd "$RUNNER_TEMP/unified-native"
           nix develop --no-write-lock-file --command cargo check --locked -p game -p game_integrity --target wasm32-unknown-unknown
           nix develop --no-write-lock-file --command cargo test --locked -p game -p game_integrity -p imposter-core

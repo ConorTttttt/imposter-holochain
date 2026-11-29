@@ -507,7 +507,7 @@ async function main(config, command) {
     });
   }
   if (command === 'round') {
-    const accept = config.killFixture
+    const accept = ['kills', 'map'].includes(config.acceptanceSuite)
       ? (await import('../sabotage/mixed-browser-kills.mjs')).acceptBrowserKills
       : config.sabotageFixture
       ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
@@ -549,7 +549,7 @@ async function main(config, command) {
   }
   report.status = command === 'round'
     ? {sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
-      unified: 'REPEATABLE_ROUNDS_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
+      unified: 'REPEATABLE_ROUNDS_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED', map: 'MEDBAY_ROUND_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();
 }

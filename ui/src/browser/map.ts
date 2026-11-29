@@ -53,6 +53,7 @@ type MapUpdate = {
   sign?: SignMovement;
   role: 0 | 1 | null;
   submit?: (id: number) => Promise<void>;
+  submitScan?: () => Promise<void>;
   callMeeting?: CallMeeting;
   requestKill?: (target: KillTarget) => Promise<unknown>;
   toBytes: (value: unknown) => Uint8Array;
@@ -325,7 +326,7 @@ export function mountBrowserMap() {
 
   return {
     snapshot: () => view,
-    update({ authenticated, paused, state: latest, dna, lobby, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, callMeeting, requestKill, toBytes }: MapUpdate) {
+    update({ authenticated, paused, state: latest, dna, lobby, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, submitScan, callMeeting, requestKill, toBytes }: MapUpdate) {
       if (!authenticated || !latest || !agent || !lobby) view = null;
       else if (view?.lobby !== lobby || view.identity !== agent || view.phase !== latest.phase || paused) {
         view = { lobby, phase: latest.phase, identity: agent, walls: WALLS, closedDoors: [], visionRadius: null,
@@ -390,7 +391,7 @@ export function mountBrowserMap() {
       const objectives = browserAssignments(latest.tasks, latest.task_target, latest.player_count - latest.impostor_count);
       assigned = role != null ? objectives.map((task) => task.id) : [];
       tasks.update({
-        scope: nextScope, role, assigned: objectives, done: latest.my_tasks_done, submit,
+        scope: nextScope, role, assigned: objectives, done: latest.my_tasks_done, submit, submitScan,
         disrupted: !!selectedSabotage?.snapshot.comms,
       });
       panel.hidden = false;

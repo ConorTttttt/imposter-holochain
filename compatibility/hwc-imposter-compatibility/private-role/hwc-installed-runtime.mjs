@@ -8,7 +8,7 @@ import {createRestrictedRoleService} from './trusted-receiver.mjs';
 import {publishInstalledRecipientKey} from './installed-native-enrollment.mjs';
 import {makeKillRequest,openKillRequest,makeSabotageRequest,openSabotageRequest,parseRoleFrame,toRoleFrame} from './wire.mjs';
 import {validateObservedEnrollment} from './native-enrollment.mjs';
-import {encodeRoleOpening,verifyRoleOpening} from './merkle.mjs';
+import {decodeRoleOpening,encodeRoleOpening,verifyRoleOpening} from './merkle.mjs';
 import {requireCurrentRoleState} from './native-state.mjs';
 
 const bytes = v => {
@@ -295,7 +295,7 @@ export function createInstalledHwcRoleRuntime({
       const receipt={seat:outcome.seat,roleCommit:hex(outcome.roleCommit),
         dna:hex(cell.dna),recipient:hex(cell.agent),lease:before,
         coordinatorInvoked:false,extensionLocalVerified:true};
-      acceptedReceipts.set(cellKey(cell),Object.freeze({...receipt,role:outcome.role}));
+      acceptedReceipts.set(cellKey(cell),Object.freeze({...receipt,role:outcome.role,opening:outcome.opening}));
       onReceipt(Object.freeze({...receipt}));
       return {recipientReceipt:true,coordinatorInvoked:false};
     }
@@ -313,22 +313,27 @@ export function createInstalledHwcRoleRuntime({
     const game=requireCurrentRoleState(await held.native.readCurrentGame(cell),cell);
     const seat=game.commit.seats.findIndex(agent=>eq(agent,cell.agent));
     if(seat<0)return null;
-    let role;
+    const opening=await ownRoleOpening(held,game,seat);
+    await held.session.refresh();
+    return opening?.[0] ?? null;
+  }
+  async function ownRoleOpening(held,game,seat) {
+    const {cell,session}=held;
+    let encoded;
     if(eq(cell.agent,game.lobby.host)) {
       const opening=await held.native.readHostRoleOpening(cell,{
         expected_lobby:game.lobby.action,expected_role_commit:game.commit.action,
         expected_recipient:cell.agent,expected_seat:seat,
       });
-      role=await verifyRoleOpening({seat,root:game.commit.merkleRoot,
-        payload:encodeRoleOpening(opening.role,opening.proof.role_salt,opening.proof.path)});
+      encoded=encodeRoleOpening(opening.role,opening.proof.role_salt,opening.proof.path);
     } else {
       const receipt=acceptedReceipts.get(cellKey(cell));
-      if(receipt?.lease!==held.session.leaseId() || receipt?.seat!==seat ||
+      if(receipt?.lease!==session.leaseId() || receipt?.seat!==seat ||
          receipt.roleCommit!==hex(game.commit.action))return null;
-      role=receipt.role;
+      encoded=receipt.opening;
     }
-    await held.session.refresh();
-    return role;
+    await verifyRoleOpening({seat,root:game.commit.merkleRoot,payload:encoded});
+    return encoded;
   }
   async function currentBrowserRound(held, round, allowEnded=false) {
     const {cell,store,native,session}=held;
@@ -394,6 +399,21 @@ export function createInstalledHwcRoleRuntime({
     const seat=game.commit.seats.findIndex(agent=>eq(agent,cell.agent));
     if(seat<0)throw Error('gameplay requires a committed seat');
     const round={lobby:game.lobby.action,role_commit:game.commit.action};
+    if(request==='request_browser_medbay') {
+      if(payload.consent!==true || Object.keys(payload).length!==2 ||
+         Object.keys(payload.round).length!==2)
+        throw Error('Medbay requires explicit consent for the selected round');
+      await withGameplayWrite(held,async()=>{
+        const current=await currentBrowserRound(held,round);
+        const opening=await ownRoleOpening(held,current,seat);
+        if(!opening || opening[0]!==0)throw Error('verified crew opening required');
+        await currentBrowserRound(held,round);
+        const {roleSalt,path}=decodeRoleOpening(opening);
+        await gameplayNative(held,'scan_browser_medbay',{round,seat,
+          proof:{role_salt:Array.from(roleSalt),path:path.map(sibling=>Array.from(sibling))}});
+      });
+      return {applied:true};
+    }
     if(request==='repair_browser_sabotage') {
       const start=exactly(payload.start,'action');
       if(!Number.isInteger(payload.panel)||payload.panel<0||payload.panel>2)throw Error('invalid repair panel');

@@ -213,7 +213,7 @@ export function scanGame(taskId: number, title: string, now: number, publicRevea
     html: (now) => `<p class="muted">Stand still in the scanner.${publicReveal ? " This shows everyone your role — for good." : ""}</p>
       <div class="mg-gauge"><div class="mg-fill" style="width:${pct(now)}%"></div></div>
       <button class="primary" data-act="mg" data-mg="scan" ${ready(now) ? "" : "disabled"}>${
-        ready(now) ? "Confirm scan" : "Scanning…"
+        ready(now) ? publicReveal ? "Confirm public scan" : "Confirm scan" : "Scanning…"
       }</button>`,
     frame: (root, now) => {
       const fill = root.querySelector<HTMLElement>(".mg-fill");

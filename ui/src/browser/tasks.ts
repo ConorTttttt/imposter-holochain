@@ -10,6 +10,7 @@ type TaskState = {
   done: number[];
   disrupted: boolean;
   submit?: (id: number) => Promise<void>;
+  submitScan?: () => Promise<void>;
 };
 
 export const BROWSER_TASK_COUNTS = [1, 3, 6, TASKS.length];
@@ -66,15 +67,19 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
   function open() {
     if (!nearby || game || sending || state?.role == null || state.disrupted) return;
     const now = performance.now();
-    game = nearby.scan ? scanGame(nearby.id, nearby.name, now, false) : startMiniGame(nearby.id, nearby.name, now);
+    if (nearby.scan && state.role === 0 && !state.submitScan) return;
+    // The fake scan uses the same prompt to preserve the crew cover story.
+    game = nearby.scan ? scanGame(nearby.id, nearby.name, now, true) : startMiniGame(nearby.id, nearby.name, now);
     heading.textContent = game.title;
     status.textContent = "";
     renderGame();
     dialog.showModal();
   }
 
-  async function act(button: HTMLButtonElement) {
+  async function act(button: HTMLButtonElement, trusted: boolean) {
     if (!game || !state?.submit || state.role == null || sending) return;
+    const scan = state.assigned.some((task) => task.id === game?.taskId && task.scan);
+    if (scan && (!trusted || state.role === 0 && !state.submitScan)) return;
     const now = performance.now();
     if (!game.act(button.dataset, now)) {
       renderGame();
@@ -82,18 +87,21 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
       return;
     }
     const { taskId, title } = game;
-    const { scope, role, submit } = state;
+    const { scope, role, submit, submitScan } = state;
     sending = true;
     dialog.close();
     status.textContent = "Completing " + title + "…";
     try {
-      if (role === 0) await submit(taskId);
+      if (role === 0) {
+        if (scan) await submitScan!();
+        else await submit(taskId);
+      }
       if (state?.scope === scope && state.role === role) {
         pending.add(taskId);
         status.textContent = title + " complete.";
       }
     } catch {
-      status.textContent = "Task submission failed. Check the connection and use the console again.";
+      if (state?.scope === scope) status.textContent = "Task submission failed. Check the connection and use the console again.";
     } finally {
       sending = false;
     }
@@ -116,7 +124,7 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
   body.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest<HTMLButtonElement>('button[data-act="mg"]');
-    if (button) void act(button);
+    if (button) void act(button, event.isTrusted);
   });
 
   return {

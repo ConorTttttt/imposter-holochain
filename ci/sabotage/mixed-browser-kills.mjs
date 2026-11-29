@@ -5,7 +5,7 @@ import {raw, hash, native, denied, tap} from './mixed-browser-sabotage.mjs';
 const names = ['Map Host', 'Map Chrome', 'Map Chrome B', 'Map Firefox'];
 const spawn = [[1200,200],[1120,170],[1280,170],[1060,230]];
 
-export async function acceptBrowserKills({agents, browsers, step, until, reconnect}) {
+export async function acceptBrowserKills({agents, browsers, step, until, reconnect, mapOnly = false}) {
   const [host] = browsers;
   const state = (index, lobby) => native(browsers[index], 'get_browser_game_state', raw(lobby));
   const own = (index, view) => view.players.find(row => hash(row.key) === agents[index]);
@@ -106,6 +106,47 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
       document.getElementById('connection-state').dataset.status === 'ready'))));
     await Promise.all(browsers.map((browser, index) => prepareMovement(browser, names[index])));
   });
+
+  if (mapOnly) {
+    await host.evaluate(() => { document.getElementById('task-count').value = '6'; });
+    const round = await startRound([0, 1, 3], null, 'MEDBAY');
+    const crew = round.crew.find(index => index !== 0);
+    const scanner = browsers[crew];
+    const snapshot = await state(crew, round.lobby);
+    const seat = own(crew, snapshot).seat;
+    const medbay = {round: round.scope, consent: true};
+    await step('MEDBAY_REJECTS_WRONG_ROLE_SCOPE_AND_CALLER_PROOF', async () => {
+      await all(round, view => view.role_reveals.length === 0);
+      await denied(scanner, 'request_browser_medbay', {...medbay, consent: false});
+      await denied(scanner, 'request_browser_medbay', {...medbay, seat: own(round.impostor, snapshot).seat});
+      await denied(scanner, 'request_browser_medbay', {...medbay, round: {...round.scope, role_commit: round.scope.lobby}});
+      await denied(scanner, 'scan_browser_medbay', {round: round.scope, seat,
+        proof: {role_salt: Array(16).fill(0), path: Array.from({length: 6}, () => Array(32).fill(0))}});
+      await denied(browsers[round.impostor], 'request_browser_medbay', medbay);
+      await denied(scanner, 'complete_browser_console', {lobby: round.scope.lobby, task_id: 5});
+    });
+    await step('MEDBAY_SCAN_REQUIRES_PLAYER_CONFIRMATION', async () => {
+      await walk(scanner, names[crew], until, [
+        [0, 1200], [1, 450], [0, 470], [1, 890], [0, 400],
+      ], {localOnly: true, timeout: 25000});
+      await until(() => tap(scanner, 'use-console'));
+      await until(() => scanner.evaluate(() => document.querySelector('[data-mg="scan"]')?.textContent === 'Confirm public scan'));
+      await scanner.evaluate(() => document.querySelector('[data-mg="scan"]').click());
+      assert.equal(await scanner.evaluate(() => document.getElementById('console-game').open), true);
+      await all(round, view => view.role_reveals.length === 0);
+      await scanner.evaluate(() => document.querySelector('[data-mg="scan"]').focus());
+      await scanner.holdKey('Enter', 45);
+    });
+    await step('MEDBAY_OPENING_INDEPENDENTLY_PROJECTS_IN_BOTH_BROWSERS', async () => {
+      await all(round, view => view.role_reveals.length === 1 &&
+        view.role_reveals[0][0] === seat && view.role_reveals[0][1] === 0);
+      assert.ok((await state(crew, round.lobby)).my_tasks_done.includes(5));
+      await scanner.navigate('/browser-demo.html');
+      await until(() => scanner.evaluate(() => document.getElementById('seat-list').textContent.includes('Verified crew')));
+      assert.deepEqual((await state(crew, round.lobby)).role_reveals, [[seat, 0]]);
+    });
+    return;
+  }
 
   const three = await step('THREE_PLAYERS_GUEST_IMPOSTOR_ROLE_VERIFIED', () => guestRound([0,1,3]));
   await step('KILL_WRONG_ROLE_SCOPE_AND_RAW_EXTERNS_DENIED', async () => {

@@ -85,8 +85,9 @@ export async function launchFirefox(config, profile) {
         return result.value;
       },
       async holdKey(key, duration) {
+        const value = key === 'Enter' ? '\uE007' : key;
         await call('POST', '/actions', {actions: [{type: 'key', id: 'gameplay',
-          actions: [{type: 'keyDown', value: key}, {type: 'pause', duration}, {type: 'keyUp', value: key}],
+          actions: [{type: 'keyDown', value}, {type: 'pause', duration}, {type: 'keyUp', value}],
         }]});
       },
       processId,

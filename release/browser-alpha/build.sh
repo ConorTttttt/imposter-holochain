@@ -54,6 +54,7 @@ git -C "$game" apply "$rc/native-unified.patch"
 git -C "$game" apply --check "$rc/native-sabotage.patch"
 git -C "$game" apply "$rc/native-sabotage.patch"
 git -C "$game" apply "$rc/native-death.patch"
+git -C "$game" apply "$rc/native-medbay.patch"
 source_epoch=$(git -C "$game" show -s --format=%ct HEAD)
 native_identity=UNVERIFIED_OPERATOR_INPUT
 package_identity=OPERATOR_SUPPLIED_PUBLIC_INPUT

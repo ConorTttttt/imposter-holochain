@@ -195,10 +195,11 @@ function updateGameplay(ready) {
   const paused = browserMeeting.render(current ? {state, dna: deployment.dna_hash, agent: identity, call: callMeeting, hash, toBytes: bytes} : null);
   const sign = hwc?.signJoiningNonce?.bind(hwc);
   const nativeSabotage = state?.browser_sabotage;
-  let sabotage, requestKill;
+  let sabotage, requestKill, submitScan;
   if (current && nativeSabotage && hash(nativeSabotage.lobby) === current) {
     const round = {lobby: action, role_commit: bytes(nativeSabotage.role_commit)};
     requestKill = command => write('request_browser_kill', {round, action: command});
+    submitScan = () => write('request_browser_medbay', {round, consent: true});
     const startIds = new Map();
     function startId(raw) {
       if (!raw) return null;
@@ -221,7 +222,7 @@ function updateGameplay(ready) {
     };
   }
   browserMap.update({authenticated: Boolean(current), state, paused,
-    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill,
+    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill, submitScan,
     submit: async id => {
       if (!state.tasks.some(t => t.id === id) || await call(hwc, 'get_browser_lobby_role', action) !== 0) throw Error('Crew task unavailable.');
       return write('complete_browser_console', {lobby: action, task_id: id});
@@ -287,7 +288,9 @@ function render() {
     const playerName = document.createElement('span');
     const seat = document.createElement('small');
     playerName.textContent = player?.name ?? 'Open seat';
-    seat.textContent = 'Seat ' + (index + 1) + (player?.is_host ? ' · Host' : '');
+    const publicRole = state?.role_reveals?.find(([seat]) => seat === player?.seat)?.[1];
+    seat.textContent = 'Seat ' + (index + 1) + (player?.is_host ? ' · Host' : '') +
+      (publicRole === 0 ? ' · Verified crew' : publicRole === 1 ? ' · Verified impostor' : '');
     row.append(playerName, seat);
     seats.append(row);
   }
