@@ -45,7 +45,7 @@ function click(browser, id, kind = null) {
     const button = document.getElementById(id);
     if (!button || button.disabled || button.hidden) return false;
     if (kind) {
-      delete window.repeatableAction;
+      window.removeEventListener('imposter:action', window.repeatableReceiver);
       const receive = event => {
         if (event.detail.kind !== kind) return;
         window.removeEventListener('imposter:action', receive);
@@ -53,6 +53,7 @@ function click(browser, id, kind = null) {
         window.repeatableAction = Object.values(kind === 'start'
           ? record.role_commit : record.signed_action.hashed.hash);
       };
+      window.repeatableReceiver = receive;
       window.addEventListener('imposter:action', receive);
     }
     button.click();
@@ -68,7 +69,7 @@ function typeCode(browser, value) {
   }, value);
 }
 
-function exactView(browser, lobby, commit) {
+export function exactView(browser, lobby, commit) {
   return native(browser, 'get_authoritative_game_view', {
     expected_lobby: raw(lobby), expected_role_commit: raw(commit),
   });
@@ -92,8 +93,14 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
   await Promise.all(browsers.map((browser, i) => prepareMovement(browser, fixtureNames[fourPlayer ? i : [0, 1, 1, 2][i]])));
 
   async function uiAction(browser, button, kind) {
-    await until(() => click(browser, button, kind));
-    const value = hash(await until(() => browser.evaluate(() => window.repeatableAction ?? null)));
+    await browser.evaluate(() => { delete window.repeatableAction; });
+    let retryAt = 0;
+    const value = hash(await until(async () => {
+      const result = await browser.evaluate(() => window.repeatableAction ?? null);
+      if (result) return result;
+      if (Date.now() >= retryAt && await click(browser, button, kind)) retryAt = Date.now() + 4000;
+      return null;
+    }));
     assert.match(value, actionCode);
     return value;
   }
@@ -108,7 +115,8 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
 
   async function join(index, lobby, code, roster) {
     const browser = browsers[index];
-    // Wait for the exact Lobby action to propagate before clicking once.
+    // The exact Lobby can be visible before its separate join-code index.
+    // Retry its idempotent join until the installed page receives the native action.
     await waitRoster(browser, lobby, roster.slice(0, -1));
     await typeCode(browser, code);
     const joinAction = await uiAction(browser, 'join-lobby', 'join');
@@ -298,8 +306,8 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     return {lobby, code: snapshot.code};
   });
   await step('GAME_2_CHROMIUM_AND_FIREFOX_JOIN_WITH_DISTINCT_IDENTITIES', async () => {
-    await join(1, second.lobby, second.code, [0, 1]);
-    await join(3, second.lobby, second.code, [0, 1, 3]);
+    await step('GAME_2_REPLACEMENT_CHROMIUM_JOIN', () => join(1, second.lobby, second.code, [0, 1]));
+    await step('GAME_2_RETURNING_FIREFOX_JOIN', () => join(3, second.lobby, second.code, [0, 1, 3]));
     await denied(host, 'start_browser_round', raw(first.lobby), /stale lobby/i);
   });
 

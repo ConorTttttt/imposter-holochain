@@ -523,6 +523,7 @@ async function main(config, command) {
       agents, browsers, dna: config.dna, step, until,
       killRestart: fixture && config.acceptanceSuite === 'kill-restart',
       fourPlayer: ['four-player', 'voice-four'].includes(config.acceptanceSuite),
+      mapOnly: config.acceptanceSuite === 'map',
       interruptRelay: fixture ? async observeOutage => {
         await stopFixtureRelay();
         await observeOutage();
