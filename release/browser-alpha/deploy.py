@@ -166,7 +166,7 @@ def admission_status(path, agent):
     return {"allowed": bool(allowed), "active_sessions": sessions}
 
 
-def change_admission(method, agent, role, host, secret_file, gateway_port=8090, sabotage=False):
+def change_admission(method, agent, role, host, secret_file, gateway_port=8090, sabotage=False, kill=False):
     check_agent(agent)
     body = {"agent_pubkey": agent}
     if method == "POST":
@@ -175,6 +175,8 @@ def change_admission(method, agent, role, host, secret_file, gateway_port=8090, 
                                 "game_role_deliver" if role == "host" else "game_role_request"]
         if sabotage and role == "guest":
             body["capabilities"].append("game_sabotage_request")
+        if kill and role == "guest":
+            body["capabilities"].append("game_kill_request")
     connection = http.client.HTTPConnection("127.0.0.1", gateway_port, timeout=10)
     try:
         connection.request(method, "/admin/agents", json.dumps(body), {
@@ -359,9 +361,11 @@ def main():
             print(f"Two separate local native authorities reported installed DNA {dna}")
         if args.operation in ("admit", "revoke"):
             require(args.agent and (args.operation == "revoke" or args.role), "Specify the public agent and admission role")
+            gateway_pins = manifest["pins"].get("candidate_gateway")
+            gameplay = gateway_pins is not None and gateway_pins == load(HERE / "gameplay-gateway-pins.json")
             change_admission("POST" if args.operation == "admit" else "DELETE",
                              args.agent, args.role, manifest["game"]["host_agent_pub_key"], paths["admin_secret_file"],
-                             args.gateway_port, "candidate_gateway" in manifest["pins"])
+                             args.gateway_port, sabotage=gateway_pins is not None, kill=gameplay)
             print("Authenticated loopback gateway admission change accepted")
         if args.operation == "admission-status":
             require(args.agent, "Specify the public agent to audit")

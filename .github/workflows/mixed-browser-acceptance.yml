@@ -35,6 +35,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           artifact-ids: '15302990375'
+          merge-multiple: true
           run-id: '46242311940'
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-gateway
