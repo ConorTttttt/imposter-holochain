@@ -50,11 +50,13 @@ function save() {
 }
 
 async function step(name, check) {
+  const parent = stage;
   stage = name;
   const result = await check();
   report.stages[name] = 'PASS';
   save();
   console.log(name + '=PASS');
+  stage = parent;
   return result;
 }
 
@@ -432,7 +434,7 @@ async function main(config, command) {
   report.mode = config.mode;
   if (command === 'bootstrap') {
     requireCheck(config.mode === 'fixture');
-    const host = await launchChromium(config, config.profiles[0]);
+    const host = await launchChromium(config, config.profiles[0], config.killRestartExtension);
     browsers.push(host);
     stage = 'FIXTURE_HOST_IDENTITY';
     const key = await setup(host, 'CHROMIUM_HOST');
@@ -446,7 +448,7 @@ async function main(config, command) {
   const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
   if (config.acceptanceSuite === 'combined') profileLabels.push('CHROMIUM_REPLACEMENT');
   await step('EXTENSIONS_LOADED', async () => {
-    browsers.push(await launchChromium(config, config.profiles[0]));
+    browsers.push(await launchChromium(config, config.profiles[0], config.killRestartExtension));
     browsers.push(await launchChromium(config, config.profiles[1]));
     browsers.push(await launchChromium(config, config.profiles[2]));
     browsers.push(await launchFirefox(config, config.profiles[3]));
@@ -512,13 +514,14 @@ async function main(config, command) {
   if (command === 'round') {
     const accept = config.acceptanceSuite === 'combined'
       ? (await import('./browser-complete-acceptance.mjs')).acceptCompleteBrowserGameplay
-      : ['kills', 'map'].includes(config.acceptanceSuite)
+      : ['kills', 'kill-restart', 'map'].includes(config.acceptanceSuite)
       ? (await import('../sabotage/mixed-browser-kills.mjs')).acceptBrowserKills
       : config.sabotageFixture
       ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
       : acceptRepeatableBrowserLobbies;
     const checks = {
       agents, browsers, dna: config.dna, step, until,
+      killRestart: fixture && config.acceptanceSuite === 'kill-restart',
       fourPlayer: ['four-player', 'voice-four'].includes(config.acceptanceSuite),
       interruptRelay: fixture ? async observeOutage => {
         await stopFixtureRelay();
@@ -527,14 +530,16 @@ async function main(config, command) {
       } : null,
       async restart(index, label) {
         const previous = browsers[index];
-        await previous.close();
+        if (index === 0 && config.killRestartExtension) await previous.crashKillHost();
+        else await previous.close();
         if (index === 3) {
           await until(async () => {
             try { process.kill(previous.processId, 0); return false; }
             catch (error) { return error.code === 'ESRCH'; }
           }, 15000);
         }
-        const browser = await (index === 3 ? launchFirefox : launchChromium)(config, config.profiles[index]);
+        const browser = index === 3 ? await launchFirefox(config, config.profiles[index])
+          : await launchChromium(config, config.profiles[index], index === 0 ? config.killRestartExtension : undefined);
         browsers[index] = browser;
         if (index === 3) requireCheck(browser.processId !== previous.processId, 'FIREFOX_PROCESS_NOT_REPLACED');
         requireCheck(await setup(browser, label) === agents[index], label + '_LAIR_IDENTITY_CHANGED');
@@ -560,6 +565,7 @@ async function main(config, command) {
   report.status = command === 'round'
     ? {sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
       unified: 'REPEATABLE_ROUNDS_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED', map: 'MEDBAY_ROUND_VERIFIED',
+      'kill-restart': 'KILL_RESTART_VERIFIED',
       combined: 'COMPLETE_ROUNDS_VERIFIED', voice: 'THREE_PLAYER_VOICE_VERIFIED', 'voice-four': 'FOUR_PLAYER_VOICE_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();

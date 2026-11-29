@@ -19,6 +19,26 @@ spec.loader.exec_module(runner)
 
 
 class OperatorPreflightTest(unittest.TestCase):
+    def test_kill_restart_checkpoint_changes_only_the_fixture_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stock = Path(directory) / "stock"
+            fixture = Path(directory) / "fixture"
+            background = Path("background/index.js")
+            (stock / background.parent).mkdir(parents=True)
+            line = 'const result = await gameplayNative(held, kill2 ? "apply_browser_kill" : "apply_browser_sabotage", input);'
+            (stock / background).write_text(line)
+            (stock / "manifest.json").write_text("{}")
+            runner.stage_kill_restart_extension(stock, fixture)
+            self.assertEqual((stock / background).read_text(), line)
+            self.assertEqual((fixture / "manifest.json").read_text(), "{}")
+            instrumented = (fixture / background).read_text()
+            self.assertTrue(instrumented.startswith(line))
+            self.assertIn('if (kill2 && globalThis.__imposterKillRestart?.armed)', instrumented)
+            self.assertIn('Array.from(exactly(result, "action"))', instrumented)
+            (stock / background).write_text(line + "\n" + line)
+            with self.assertRaisesRegex(runner.GateError, "^EXACT_KILL_RESTART_CHECKPOINT$"):
+                runner.stage_kill_restart_extension(stock, Path(directory) / "invalid")
+
     def test_missing_config_has_a_sanitized_report(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "result.json"

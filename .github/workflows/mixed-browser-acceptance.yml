@@ -2,7 +2,7 @@ name: Complete Chromium and Firefox browser release
 
 on:
   push:
-    branches: [integration/browser-complete-gameplay]
+    branches: [integration/browser-complete-gameplay, followup/browser-kill-integration]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
@@ -69,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player, kills, map, voice, voice-four, combined]
+        suite: [unified, sabotage, four-player, kills, kill-restart, map, voice, voice-four, combined]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -234,6 +234,7 @@ jobs:
             --firefox-package "$RUNNER_TEMP/firefox-package" \
             --candidate "$RUNNER_TEMP/unified-release" --caddy "$RUNNER_TEMP/caddy" --report "$RUNNER_TEMP/mixed-browser-evidence.json"
       - uses: actions/upload-artifact@v4
+        if: matrix.suite != 'kill-restart'
         with:
           name: extended-browser-release-fixture-${{ matrix.suite }}
           path: ${{ runner.temp }}/unified-release/
