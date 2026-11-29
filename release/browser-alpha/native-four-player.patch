@@ -67,10 +67,23 @@ index 71da239..66e9d23 100644
      let local = query(ChainQueryFilter::new().include_entries(true))?;
      let task_list = if let Some(record) = local.iter()
 diff --git a/dnas/game/zomes/integrity/game_integrity/src/lib.rs b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
-index d67e71c..7164651 100644
+index d67e71c..c531950 100644
 --- a/dnas/game/zomes/integrity/game_integrity/src/lib.rs
 +++ b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
-@@ -663,9 +663,14 @@ fn validate_entry(
+@@ -470,7 +470,11 @@ pub enum LinkTypes {
+ #[hdk_extern]
+ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
+     match op.flattened::<EntryTypes, LinkTypes>()? {
+-        FlatOp::CreateEntry(OpEntry::CreateEntry { app_entry, action }) => {
++        FlatOp::CreateEntry(OpEntry::CreateEntry { app_entry, action })
++        | FlatOp::CreateRecord(OpRecord::CreateEntry {
++            app_entry: app_entry @ (EntryTypes::Lobby(_) | EntryTypes::RoleCommit(_) | EntryTypes::GameResult(_)),
++            action,
++        }) => {
+             validate_entry(app_entry, action)
+         }
+         FlatOp::CreateEntry(OpEntry::UpdateEntry { .. }) => {
+@@ -663,18 +667,27 @@ fn validate_entry(
                  Ok(_) => {}
              }
              if l.code.starts_with(BROWSER_LOBBY_PREFIX) {
@@ -85,4 +98,102 @@ index d67e71c..7164651 100644
 +                    || l.impostor_count != 1 || !valid_task_target {
                      return invalid("invalid host-bound browser lobby code or settings");
                  }
-                 if let Some(previous) = browser_previous_result(&l.code) {
+-                if let Some(previous) = browser_previous_result(&l.code) {
+-                    let (result, result_author) = record_app_entry::<GameResult>(&previous)?;
++                let previous = browser_previous_result(&l.code);
++                if let Some(previous) = &previous {
++                    let (result, result_author) = record_app_entry::<GameResult>(previous)?;
+                     let (prior, prior_host) = get_lobby(&result.lobby)?;
+                     if result_author != author || prior_host != author || !browser_lobby_code_valid(&prior.code) {
+                         return invalid("a new browser lobby must follow this host's completed game");
+                     }
+                 }
++                if prior_entry_matches::<Lobby>(&action, previous, |entry| browser_lobby_code_valid(&entry.code))? {
++                    return invalid("a browser lobby already follows this predecessor on the host chain");
++                }
+             }
+             if l.player_count < 3 || l.player_count as usize > MAX_PLAYERS {
+                 return invalid("player_count must be 3..=64");
+@@ -701,8 +714,13 @@ fn validate_entry(
+             if rc.player_count != lobby.player_count || rc.impostor_count != lobby.impostor_count {
+                 return invalid("role commit disagrees with the lobby config");
+             }
+-            if lobby.code.starts_with(BROWSER_LOBBY_PREFIX) && !rc.seats.contains(&host) {
+-                return invalid("a browser RoleCommit must seat its host");
++            if lobby.code.starts_with(BROWSER_LOBBY_PREFIX) {
++                if !rc.seats.contains(&host) {
++                    return invalid("a browser RoleCommit must seat its host");
++                }
++                if prior_entry_matches::<RoleCommit>(&action, Some(rc.lobby.clone()), |entry| entry.lobby == rc.lobby)? {
++                    return invalid("browser lobby already has a RoleCommit on the host chain");
++                }
+             }
+             if rc.seats.len() != rc.player_count as usize {
+                 return invalid("seat list length must equal player_count");
+@@ -860,7 +878,7 @@ fn validate_entry(
+             valid()
+         }
+ 
+-        EntryTypes::GameResult(gr) => validate_game_result(gr, &author, action.timestamp()),
++        EntryTypes::GameResult(gr) => validate_game_result(gr, &action),
+ 
+         // Private, local-only.
+         EntryTypes::SealedRoles(_) => valid(),
+@@ -920,7 +938,9 @@ fn validate_ejection(ej: Ejection, author: &AgentPubKey) -> ExternResult<Validat
+     valid()
+ }
+ 
+-fn validate_game_result(gr: GameResult, author: &AgentPubKey, at: Timestamp) -> ExternResult<ValidateCallbackResult> {
++fn validate_game_result(gr: GameResult, action: &TypedAction<CreateData>) -> ExternResult<ValidateCallbackResult> {
++    let author = action.author();
++    let at = action.timestamp();
+     let (lobby, host) = get_lobby(&gr.lobby)?;
+     let roles_reveal = get_roles_reveal(&gr.roles_reveal)?;
+     let (rc, _) = get_role_commit(&roles_reveal.role_commit)?;
+@@ -928,8 +948,13 @@ fn validate_game_result(gr: GameResult, author: &AgentPubKey, at: Timestamp) ->
+     if rc.lobby != gr.lobby {
+         return invalid("the result cites a RoleCommit for a different lobby");
+     }
+-    if browser && author != &host {
+-        return invalid("only the host may finish a browser lobby");
++    if browser {
++        if author != &host {
++            return invalid("only the host may finish a browser lobby");
++        }
++        if prior_entry_matches::<GameResult>(action, Some(gr.lobby.clone()), |entry| entry.lobby == gr.lobby)? {
++            return invalid("browser lobby already has a terminal result on the host chain");
++        }
+     }
+     let seats = &rc.seats;
+     let roles = &roles_reveal.roles;
+@@ -1056,6 +1081,30 @@ fn validate_meltdown(
+ 
+ // ------------------------------------------------------- must_get helpers
+ 
++// Use an immutable chain segment so uniqueness checks do not need complete
++// DHT index links. Forks still require Holochain's source-chain enforcement.
++fn prior_entry_matches<T>(
++    action: &TypedAction<CreateData>,
++    stop: Option<ActionHash>,
++    matches: impl Fn(T) -> bool,
++) -> ExternResult<bool>
++where
++    for<'a> T: TryFrom<&'a Entry>,
++{
++    let Some(prev) = action.header.prev_action.clone() else { return Ok(false); };
++    let filter = match stop {
++        Some(stop) => ChainFilter::until_hash(prev, stop),
++        None => ChainFilter::new(prev),
++    };
++    for prior in must_get_agent_activity(action.author().clone(), filter)? {
++        if prior.action.action().entry_type() == Some(&action.data.entry_type) {
++            let (entry, _) = record_app_entry::<T>(prior.action.as_hash())?;
++            if matches(entry) { return Ok(true); }
++        }
++    }
++    Ok(false)
++}
++
+ fn record_app_entry<T>(hash: &ActionHash) -> ExternResult<(T, AgentPubKey)>
+ where
+     for<'a> T: TryFrom<&'a Entry>,

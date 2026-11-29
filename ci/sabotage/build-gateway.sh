@@ -5,6 +5,7 @@ gateway=$(realpath "$1")
 output=$(realpath -m "$2")
 test ! -e "$output"
 rust=1.96.1
+export RUSTUP_TOOLCHAIN=$rust
 test "$(rustc "+$rust" --version | cut -d' ' -f2)" = "$rust"
 upstream=$(git -C "$gateway" rev-parse HEAD)
 recipe=$(jq -er .gateway.recipe_commit "$repo/release/browser-alpha/pins.json")

@@ -120,8 +120,8 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     if (prefix === 'GAME_2') {
       for (const index of memberIndexes) assert(!(await text(browsers[index], 'browser-chat-log')).includes('GAME_1'));
     }
-    const outsider = agents.findIndex((_, index) => !memberIndexes.includes(index));
     if (!fourPlayer) {
+      const outsider = agents.findIndex((_, index) => !memberIndexes.includes(index));
       await step(prefix + '_UNSEATED_RELAY_MEMBERSHIP_DENIED',
         () => checkUnseatedRelay(browsers[outsider], dna, lobby, agents[outsider]));
     }
@@ -236,6 +236,9 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       await step(ids[index] + '_JOINED_NATIVE_SEAT', () =>
         join(index, lobby, code, Array.from({length: index + 1}, (_, i) => i)));
     }
+    await step('FOUR_PLAYER_LOBBY_FULL_IN_ALL_PROFILES', async () => {
+      await Promise.all(browsers.map(browser => until(async () => await text(browser, 'seat-count') === '4/4')));
+    });
     await step('FOUR_PLAYER_VOTE_AND_TASK_WIN', async () => {
       const {final} = await play('FOUR_PLAYER', lobby, [0, 1, 2, 3]);
       for (const row of final) assert.deepEqual(row, final[0]);

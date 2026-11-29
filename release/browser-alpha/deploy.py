@@ -81,7 +81,7 @@ def proxy_config(public, paths, movement_port=None, gateway_port=8090):
     routes = " ".join("/" + file for file in sorted(FRONTEND))
     movement = ""
     if movement_port is not None:
-        require(type(movement_port) is int and 1 <= movement_port <= 65535 and movement_port != 8090,
+        require(type(movement_port) is int and 1 <= movement_port <= 65535 and movement_port != gateway_port,
                 "Use a separate local port for the browser movement relay")
         movement = f"""
     handle /gameplay-movement {{
