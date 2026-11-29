@@ -156,12 +156,21 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
       await denied(browsers[round.impostor], 'request_browser_medbay', medbay);
       await denied(scanner, 'complete_browser_console', {lobby: round.scope.lobby, task_id: 5});
     });
-    await step('MEDBAY_SCAN_REQUIRES_PLAYER_CONFIRMATION', async () => {
+    await step('ARRIVE_AT_ASSIGNED_MEDBAY_CONSOLE', async () => {
       await walk(scanner, names[crew], until, [
         [0, 1200], [1, 450], [0, 470], [1, 890], [0, 400],
       ], {localOnly: true, timeout: 25000});
+      await until(() => scanner.evaluate(() => {
+        const use = document.getElementById('use-console');
+        return !use.disabled && use.textContent.includes('Medical Scan');
+      }), 15000);
+    });
+    await step('MEDBAY_SCAN_REQUIRES_PLAYER_CONFIRMATION', async () => {
       await until(() => tap(scanner, 'use-console'));
-      await until(() => scanner.evaluate(() => document.querySelector('[data-mg="scan"]')?.textContent === 'Confirm public scan'));
+      await until(() => scanner.evaluate(() => {
+        const scan = document.querySelector('[data-mg="scan"]');
+        return scan && !scan.disabled && scan.textContent === 'Confirm public scan';
+      }), 10000);
       await scanner.evaluate(() => document.querySelector('[data-mg="scan"]').click());
       assert.equal(await scanner.evaluate(() => document.getElementById('console-game').open), true);
       await all(round, view => view.role_reveals.length === 0);
