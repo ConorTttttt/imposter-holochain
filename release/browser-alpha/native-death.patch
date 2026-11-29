@@ -1,9 +1,9 @@
 diff --git a/dnas/game/zomes/coordinator/game/src/browser_death.rs b/dnas/game/zomes/coordinator/game/src/browser_death.rs
 new file mode 100644
-index 0000000..3b11c02
+index 0000000..dd9a6d5
 --- /dev/null
 +++ b/dnas/game/zomes/coordinator/game/src/browser_death.rs
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,391 @@
 +//! Native browser death authorization and projection.
 +use super::*;
 +
@@ -312,6 +312,9 @@ index 0000000..3b11c02
 +                || app_entry::<RolesReveal>(r).is_some()
 +                || app_entry::<Meeting>(r)
 +                    .is_some_and(|m| m.browser_death.as_ref() == Some(&input.death))
++                || r.action().author() == &reporter
++                    && app_entry::<BrowserReportRequest>(r)
++                        .is_some_and(|report| report.death == input.death)
 +        });
 +    if unavailable {
 +        return Err(denied(
@@ -323,26 +326,80 @@ index 0000000..3b11c02
 +    {
 +        return Err(denied("report arrived after the crisis deadline"));
 +    }
-+    let body = browser_bodies(&records, &roster)
-+        .into_iter()
-+        .find(|body| body.death.as_ref() == Some(&input.death))
-+        .ok_or_else(|| denied("exact death is missing or its body has been cleared"))?;
-+    let action = create_entry(EntryTypes::Meeting(Meeting {
-+        browser_commit: Some(commit),
++    if !browser_bodies(&records, &roster)
++        .iter()
++        .any(|body| body.death.as_ref() == Some(&input.death))
++    {
++        return Err(denied(
++            "exact death is missing or its body has been cleared",
++        ));
++    }
++    let action = create_entry(EntryTypes::BrowserReportRequest(BrowserReportRequest {
 +        lobby: input.lobby.clone(),
-+        trigger: MeetingTrigger::BodyReport,
-+        body: Some(body.key),
-+        browser_death: Some(input.death),
-+        tie_breaker_for: None,
++        role_commit: commit,
++        death: input.death,
 +    }))?;
 +    index_round_entry(&lobby, &input.lobby, &action)?;
 +    must_get_valid_record(action)
 +}
++
++/// The host's regular native progression uses the same source chain for
++/// report consumption, kills and terminal results. Requests may race across
++/// agents, but only an observed eligible report can consume the body.
++pub(super) fn advance_browser_body_report(
++    lobby_action: &ActionHash,
++    lobby: &Lobby,
++    commit: &ActionHash,
++    roster: &RoleCommit,
++    records: &[Record],
++) -> ExternResult<()> {
++    let bodies = browser_bodies(records, roster);
++    if bodies.is_empty() {
++        return Ok(());
++    }
++    let dead = dead_players(records, Some(roster));
++    let latest_resolution =
++        last_meeting_closed(records).map(|at| at.as_micros().saturating_sub(CLOCK_SLACK_MS * 1000));
++    let eligible = records
++        .iter()
++        .filter_map(|record| {
++            let request = app_entry::<BrowserReportRequest>(record)?;
++            let reporter = record.action().author();
++            if &request.role_commit != commit
++                || &request.lobby != lobby_action
++                || !roster.seats.contains(reporter)
++                || dead.contains(reporter)
++                || latest_resolution.is_some_and(|at| record.action().timestamp().as_micros() <= at)
++            {
++                return None;
++            }
++            let body = bodies
++                .iter()
++                .find(|body| body.death.as_ref() == Some(&request.death))?;
++            Some((record, request.death, body))
++        })
++        .min_by_key(|(record, _, _)| {
++            (record.action().timestamp(), record.action_address().clone())
++        });
++    if let Some((report, death, body)) = eligible {
++        let meeting = create_entry(EntryTypes::Meeting(Meeting {
++            browser_commit: Some(commit.clone()),
++            lobby: lobby_action.clone(),
++            trigger: MeetingTrigger::BodyReport,
++            body: Some(body.key.clone()),
++            browser_death: Some(death),
++            browser_report: Some(report.action_address().clone()),
++            tie_breaker_for: None,
++        }))?;
++        index_round_entry(lobby, lobby_action, &meeting)?;
++    }
++    Ok(())
++}
 diff --git a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
-index 66e9d23..e7676e2 100644
+index 66e9d23..37407c9 100644
 --- a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
 +++ b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
-@@ -24,6 +24,29 @@ fn browser_root(lobby: ActionHash) -> ExternResult<Record> {
+@@ -24,6 +24,19 @@ fn browser_root(lobby: ActionHash) -> ExternResult<Record> {
  
  pub(super) fn records_for_browser_lobby(root: Record) -> ExternResult<Vec<Record>> {
      let mut records = strict_native_index(root.action_address().clone().into(), LinkTypes::BrowserLobbyIndex)?;
@@ -354,25 +411,35 @@ index 66e9d23..e7676e2 100644
 +    let own = query(ChainQueryFilter::new().include_entries(true))?;
 +    records.extend(own.into_iter().filter(|r| {
 +        (app_entry::<BrowserDeath>(r).is_some_and(|d| &d.lobby == lobby)
++            || app_entry::<BrowserReportRequest>(r).is_some_and(|report| &report.lobby == lobby)
 +            || app_entry::<Meeting>(r).is_some_and(|m| &m.lobby == lobby)
 +            || app_entry::<GameResult>(r).is_some_and(|g| &g.lobby == lobby))
 +            && seen.insert(r.action_address().clone())
 +    }));
-+    let mut reported = std::collections::BTreeMap::new();
-+    for r in &records {
-+        let Some(death) = app_entry::<Meeting>(r).filter(|m| m.tie_breaker_for.is_none())
-+            .and_then(|m| m.browser_death) else { continue };
-+        let order = (r.action().timestamp(), r.action_address().clone());
-+        let first = reported.entry(death).or_insert_with(|| order.clone());
-+        if order < *first { *first = order; }
-+    }
-+    records.retain(|r| app_entry::<Meeting>(r).filter(|m| m.tie_breaker_for.is_none())
-+        .and_then(|m| m.browser_death)
-+        .is_none_or(|death| reported[&death].1 == *r.action_address()));
      records.push(root);
      Ok(records)
  }
-@@ -325,18 +348,12 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+@@ -299,6 +312,9 @@ pub fn complete_browser_console(input: BrowserConsole) -> ExternResult<Record> {
+ #[hdk_extern]
+ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResultView>> {
+     let host = bound_host()?;
++    if call_info()?.provenance != host {
++        return Err(browser_error("local host execution required"));
++    }
+     let root = browser_root(action.clone())?;
+     let lobby = app_entry::<Lobby>(&root).ok_or_else(|| browser_error("invalid browser lobby"))?;
+     let records = records_for_browser_lobby(root)?;
+@@ -309,6 +325,9 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+         ensure_index(action.into(), record.action_address())?;
+         return Ok(Some(result_view(&result)?));
+     }
++    if !local_lobbies()?.last().is_some_and(|r| r.action_address() == &action) {
++        return Err(browser_error("round is no longer the host's latest Lobby"));
++    }
+ 
+     let view = get_authoritative_game_view(NativeGameViewQuery {
+         expected_lobby: action.clone(),
+@@ -325,21 +344,18 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
          return Err(browser_error("host private seal does not match the role commitment"));
      }
  
@@ -393,8 +460,15 @@ index 66e9d23..e7676e2 100644
 +    let outcome = match candidate {
          Some(outcome) => outcome,
          None if meltdown.is_some() => GameOutcome::ImpostorsWin,
-         None => return Ok(None),
-@@ -352,9 +369,9 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+-        None => return Ok(None),
++        None => {
++            advance_browser_body_report(&action, &lobby, &commit, &rc, &records)?;
++            return Ok(None);
++        }
+     };
+     let reveal = if let Some(record) = local.iter().find(|r|
+         app_entry::<RolesReveal>(r).is_some_and(|rr| rr.role_commit == commit)) {
+@@ -352,9 +368,9 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
          lobby: action.clone(), roles_reveal: reveal, outcome, impostors_alive, crew_alive,
          tasks_done, tasks_total: lobby.task_target,
          evidence: tasks.values().map(|r| r.action_address().clone())
@@ -406,7 +480,7 @@ index 66e9d23..e7676e2 100644
      };
      let record = create_entry(EntryTypes::GameResult(result.clone()))?;
      ensure_index(action.into(), &record)?;
-@@ -362,6 +379,21 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+@@ -362,6 +378,21 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
  }
  
  
@@ -428,7 +502,7 @@ index 66e9d23..e7676e2 100644
  #[hdk_extern]
  pub fn press_browser_emergency(action: ActionHash) -> ExternResult<Record> {
      let root = browser_root(action.clone())?;
-@@ -384,9 +416,11 @@ pub struct BrowserBallot<T> {
+@@ -384,9 +415,11 @@ pub struct BrowserBallot<T> {
      pub ballot: T,
  }
  
@@ -442,7 +516,7 @@ index 66e9d23..e7676e2 100644
          !view.active_meeting.is_some_and(|m| m.meeting == *meeting) {
          return Err(browser_error("ballot requires an active seat and the exact current meeting"));
      }
-@@ -395,18 +429,18 @@ fn active_browser_meeting(lobby: ActionHash, meeting: &ActionHash) -> ExternResu
+@@ -395,18 +428,18 @@ fn active_browser_meeting(lobby: ActionHash, meeting: &ActionHash) -> ExternResu
  
  #[hdk_extern]
  pub fn browser_commit_vote(input: BrowserBallot<CommitVote>) -> ExternResult<Record> {
@@ -487,7 +561,7 @@ index feb6365..1349cba 100644
      lobby: &ActionHash,
  ) -> ExternResult<Option<(ActionHash, RoleCommit)>> {
 diff --git a/dnas/game/zomes/coordinator/game/src/lib.rs b/dnas/game/zomes/coordinator/game/src/lib.rs
-index 220447d..c28ab12 100644
+index 220447d..0682c4d 100644
 --- a/dnas/game/zomes/coordinator/game/src/lib.rs
 +++ b/dnas/game/zomes/coordinator/game/src/lib.rs
 @@ -17,6 +17,8 @@ use hdk::prelude::*;
@@ -499,15 +573,16 @@ index 220447d..c28ab12 100644
  mod browser_sabotage;
  pub use browser_sabotage::*;
  mod recipient_keys;
-@@ -1876,6 +1878,7 @@ fn open_meeting_in(trigger: MeetingTrigger, body: Option<AgentPubKey>, lobby_has
+@@ -1876,6 +1878,8 @@ fn open_meeting_in(trigger: MeetingTrigger, body: Option<AgentPubKey>, lobby_has
          lobby: lobby_hash.clone(),
          trigger,
          body,
 +        browser_death: None,
++        browser_report: None,
          tie_breaker_for: None,
      }))?;
      index_round_entry(&lobby, &lobby_hash, &ah)?;
-@@ -1889,6 +1892,8 @@ fn dead_players(records: &[Record], rc: Option<&RoleCommit>) -> Vec<AgentPubKey>
+@@ -1889,6 +1893,8 @@ fn dead_players(records: &[Record], rc: Option<&RoleCommit>) -> Vec<AgentPubKey>
      for r in records {
          let out = if app_entry::<KillReport>(r).is_some() {
              Some(r.action().author().clone())
@@ -516,15 +591,16 @@ index 220447d..c28ab12 100644
          } else {
              match (app_entry::<Ejection>(r).map(|e| e.outcome), rc) {
                  (Some(TallyOutcome::Ejected { seat }), Some(rc)) => rc.seats.get(seat as usize).cloned(),
-@@ -2252,6 +2257,7 @@ fn resolve_meeting_in(meeting_hash: ActionHash) -> ExternResult<Record> {
+@@ -2252,6 +2258,8 @@ fn resolve_meeting_in(meeting_hash: ActionHash) -> ExternResult<Record> {
                  lobby: meeting.lobby.clone(),
                  trigger: meeting.trigger,
                  body: meeting.body,
 +                browser_death: meeting.browser_death,
++                browser_report: meeting.browser_report,
                  tie_breaker_for: Some(ejection.clone()),
              }))?;
              index_round_entry(&lobby, &meeting.lobby, &tie_breaker)?;
-@@ -2569,6 +2575,8 @@ pub fn get_relay(_: ()) -> ExternResult<Option<String>> {
+@@ -2569,6 +2577,8 @@ pub fn get_relay(_: ()) -> ExternResult<Option<String>> {
  pub struct BodyView {
      pub key: AgentPubKey,
      pub at: Option<BodyAt>,
@@ -533,7 +609,7 @@ index 220447d..c28ab12 100644
  }
  
  fn bodies_anchor() -> ExternResult<AnyLinkableHash> {
-@@ -3076,13 +3084,19 @@ fn project_game_state(records: Vec<Record>, cell_features: bool) -> ExternResult
+@@ -3076,13 +3086,19 @@ fn project_game_state(records: Vec<Record>, cell_features: bool) -> ExternResult
  
      // bodies still on the map, and the emergency button
      let marks = if cell_features { body_marks()? } else { Default::default() };
@@ -554,7 +630,7 @@ index 220447d..c28ab12 100644
      let emergencies_left = (settings.emergency_meetings as usize)
          .saturating_sub(emergencies_used(&records, &my_key)) as u16;
      let emergency_ready_at = role_commit
-@@ -3092,7 +3106,14 @@ fn project_game_state(records: Vec<Record>, cell_features: bool) -> ExternResult
+@@ -3092,7 +3108,14 @@ fn project_game_state(records: Vec<Record>, cell_features: bool) -> ExternResult
      let kill_ready_at = role_commit
          .as_ref()
          .and_then(|(rc_hash, _)| records.iter().find(|r| r.action_address() == rc_hash))
@@ -570,7 +646,7 @@ index 220447d..c28ab12 100644
  
      let phase = if lobby.is_none() || role_commit.is_none() {
          Phase::Lobby
-@@ -3238,6 +3259,7 @@ pub struct NativeSeatEvidence {
+@@ -3238,6 +3261,7 @@ pub struct NativeSeatEvidence {
      pub agent: AgentPubKey,
      pub join_action: ActionHash,
      pub display_name: String,
@@ -578,7 +654,7 @@ index 220447d..c28ab12 100644
  }
  
  #[derive(Serialize, Deserialize, Debug)]
-@@ -3334,12 +3356,13 @@ pub fn get_authoritative_game_view(input: NativeGameViewQuery) -> ExternResult<N
+@@ -3334,12 +3358,13 @@ pub fn get_authoritative_game_view(input: NativeGameViewQuery) -> ExternResult<N
          if joins_by_agent.len() != rc.seats.len() {
              return Err(native_view_error("not one unique cited join per seat"));
          }
@@ -593,7 +669,7 @@ index 220447d..c28ab12 100644
              })
          }).collect::<ExternResult<Vec<_>>>()?
      } else {
-@@ -3352,7 +3375,7 @@ pub fn get_authoritative_game_view(input: NativeGameViewQuery) -> ExternResult<N
+@@ -3352,7 +3377,7 @@ pub fn get_authoritative_game_view(input: NativeGameViewQuery) -> ExternResult<N
                  .ok_or_else(|| native_view_error("unindexed candidate join"))?;
              Ok(NativeSeatEvidence {
                  seat: seat as u16, agent: agent.clone(), join_action: action.clone(),
@@ -603,15 +679,17 @@ index 220447d..c28ab12 100644
          }).collect::<ExternResult<Vec<_>>>()?
      };
 diff --git a/dnas/game/zomes/integrity/game_integrity/src/lib.rs b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
-index c531950..2adec8c 100644
+index c531950..95620ec 100644
 --- a/dnas/game/zomes/integrity/game_integrity/src/lib.rs
 +++ b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
-@@ -130,11 +130,32 @@ pub struct Meeting {
+@@ -130,11 +130,44 @@ pub struct Meeting {
      pub trigger: MeetingTrigger,
      /// The reported body — required when `trigger` is `BodyReport`.
      pub body: Option<AgentPubKey>,
 +    #[serde(default, skip_serializing_if = "Option::is_none")]
 +    pub browser_death: Option<ActionHash>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub browser_report: Option<ActionHash>,
      /// Set on a tie-breaker: the `Ejection` whose outcome was a `Tie`. Only its
      /// tied options may be voted for.
      pub tie_breaker_for: Option<ActionHash>,
@@ -636,37 +714,50 @@ index c531950..2adec8c 100644
 +    }
 +}
 +
++/// A committed player's request to report one exact native body. The
++/// request author is the reporter. Only a host meeting consumes the body.
++#[hdk_entry_helper]
++#[derive(Clone)]
++pub struct BrowserReportRequest {
++    pub lobby: ActionHash,
++    pub role_commit: ActionHash,
++    pub death: ActionHash,
++}
++
  /// A hidden vote: `commitment = imposter_core::vote_commitment(choice, salt)`.
  #[hdk_entry_helper]
  #[derive(Clone)]
-@@ -452,6 +473,7 @@ pub enum EntryTypes {
+@@ -452,6 +485,8 @@ pub enum EntryTypes {
      SealedRoles(SealedRoles),
      RoomPointer(RoomPointer),
      RecipientKeyAttestation(RecipientKeyAttestation),
 +    BrowserDeath(BrowserDeath),
++    BrowserReportRequest(BrowserReportRequest),
  }
  
  #[hdk_link_types]
-@@ -472,7 +494,8 @@ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
+@@ -472,7 +507,8 @@ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
      match op.flattened::<EntryTypes, LinkTypes>()? {
          FlatOp::CreateEntry(OpEntry::CreateEntry { app_entry, action })
          | FlatOp::CreateRecord(OpRecord::CreateEntry {
 -            app_entry: app_entry @ (EntryTypes::Lobby(_) | EntryTypes::RoleCommit(_) | EntryTypes::GameResult(_)),
 +            app_entry: app_entry @ (EntryTypes::Lobby(_) | EntryTypes::RoleCommit(_) | EntryTypes::GameResult(_)
-+                | EntryTypes::BrowserDeath(_) | EntryTypes::Meeting(Meeting { browser_commit: Some(_), .. })),
++                | EntryTypes::BrowserDeath(_) | EntryTypes::BrowserReportRequest(_) | EntryTypes::Meeting(Meeting { browser_commit: Some(_), .. })),
              action,
          }) => {
              validate_entry(app_entry, action)
-@@ -615,6 +638,8 @@ fn validate_browser_lobby_link(action: &TypedAction<CreateLinkData>) -> ExternRe
+@@ -615,6 +651,10 @@ fn validate_browser_lobby_link(action: &TypedAction<CreateLinkData>) -> ExternRe
          get_role_commit(&r.role_commit)?.0.lobby
      } else if let Some(r) = entry.to_app_option::<GameResult>().ok().flatten() {
          r.lobby
 +    } else if let Some(d) = entry.to_app_option::<BrowserDeath>().ok().flatten() {
 +        d.lobby
++    } else if let Some(r) = entry.to_app_option::<BrowserReportRequest>().ok().flatten() {
++        r.lobby
      } else if let Some(m) = entry.to_app_option::<Meeting>().ok().flatten() {
          m.lobby
      } else if let Some(v) = entry.to_app_option::<VoteCommit>().ok().flatten() {
-@@ -787,12 +812,46 @@ fn validate_entry(
+@@ -787,19 +827,84 @@ fn validate_entry(
              valid()
          }
  
@@ -689,6 +780,24 @@ index c531950..2adec8c 100644
 +            valid()
 +        }
 +
++        EntryTypes::BrowserReportRequest(report) => {
++            let (lobby, host) = get_lobby(&report.lobby)?;
++            let (roster, dealer) = get_role_commit(&report.role_commit)?;
++            let record = must_get_valid_record(report.death.clone())?;
++            let (death, death_host) = record_app_entry::<BrowserDeath>(&report.death)?;
++            if !browser_lobby_code_valid(&lobby.code)
++                || dealer != host || death_host != host
++                || roster.lobby != report.lobby || death.lobby != report.lobby
++                || death.role_commit != report.role_commit || !roster.seats.contains(&author)
++                || roster.seats.get(usize::from(death.victim_seat)) == Some(&author)
++                || action.timestamp().as_micros().saturating_add(1_000_000)
++                    <= record.action().timestamp().as_micros()
++            {
++                return invalid("report must cite an earlier death in the reporter's committed round");
++            }
++            valid()
++        }
++
          EntryTypes::Meeting(m) => {
 -            let (lobby, _) = get_lobby(&m.lobby)?;
 +            let (lobby, host) = get_lobby(&m.lobby)?;
@@ -697,24 +806,45 @@ index c531950..2adec8c 100644
                  let (rc, _) = get_role_commit(commit)?;
                  if rc.lobby != m.lobby || !rc.seats.contains(&author) { return invalid("invalid meeting roster"); }
 +                if m.trigger == MeetingTrigger::BodyReport {
-+                    let Some(death_action) = &m.browser_death else { return invalid("report must cite a death action"); };
-+                    let record = must_get_valid_record(death_action.clone())?;
++                    let (Some(death_action), Some(report_action)) = (&m.browser_death, &m.browser_report) else {
++                        return invalid("body meeting requires a death and a signed report request");
++                    };
++                    let (report, _) = record_app_entry::<BrowserReportRequest>(report_action)?;
 +                    let (death, death_host) = record_app_entry::<BrowserDeath>(death_action)?;
-+                    if death.lobby != m.lobby || &death.role_commit != commit
-+                        || death_host != host
++                    let death_time = must_get_action(death_action.clone())?.action().timestamp();
++                    if author != host || death_host != host
++                        || report.lobby != m.lobby || &report.role_commit != commit || &report.death != death_action
++                        || death.lobby != m.lobby || &death.role_commit != commit
 +                        || m.body.as_ref() != rc.seats.get(usize::from(death.victim_seat))
-+                        || m.body.as_ref() == Some(&author)
-+                        || action.timestamp() <= record.action().timestamp()
++                        || action.timestamp() <= death_time
 +                    {
-+                        return invalid("body report must follow the exact death and its round");
++                        return invalid("only the host can open a meeting from its exact death and report");
 +                    }
-+                } else if m.browser_death.is_some() {
-+                    return invalid("emergency meeting cannot cite a death");
++                    if m.tie_breaker_for.is_none() && prior_entry_matches::<Meeting>(
++                        &action, Some(commit.clone()), |previous| previous.browser_death.as_ref() == Some(death_action),
++                    )? {
++                        return invalid("the body has already been consumed on the host chain");
++                    }
++                } else if m.browser_death.is_some() || m.browser_report.is_some() {
++                    return invalid("emergency meeting cannot cite a death or a report");
 +                }
              }
              if m.trigger == MeetingTrigger::BodyReport && m.body.is_none() {
                  return invalid("a body report must name the body");
-@@ -973,6 +1032,23 @@ fn validate_game_result(gr: GameResult, action: &TypedAction<CreateData>) -> Ext
+             }
+             if let Some(tied) = &m.tie_breaker_for {
+                 let (ej, _) = get_ejection(tied)?;
+-                if get_meeting(&ej.meeting)?.0.lobby != m.lobby || !matches!(ej.outcome, TallyOutcome::Tie { .. }) {
++                let (prior, _) = get_meeting(&ej.meeting)?;
++                if prior.lobby != m.lobby || !matches!(ej.outcome, TallyOutcome::Tie { .. })
++                    || m.browser_commit.is_some() && (author != host
++                        || prior.browser_commit != m.browser_commit || prior.browser_report != m.browser_report
++                        || prior.browser_death != m.browser_death || prior.trigger != m.trigger || prior.body != m.body)
++                {
+                     return invalid("a tie-breaker must follow a tied vote");
+                 }
+             }
+@@ -973,6 +1078,23 @@ fn validate_game_result(gr: GameResult, action: &TypedAction<CreateData>) -> Ext
              if browser { return invalid("browser result evidence must be a task completion"); }
              continue;
          };

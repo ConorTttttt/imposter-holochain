@@ -149,8 +149,9 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     await request(four, {kind:'crisis', crisis:'life_support'});
     await all(four, view => view.browser_sabotage.crisis?.kind === 'life_support');
     await denied(host, 'press_browser_emergency', four.scope.lobby);
-    await approach(four, 0, victim);
-    await until(() => tap(host, 'report-body'));
+    const reporter = four.crew.find(index => index !== victim && index !== 0);
+    await approach(four, reporter, victim);
+    await until(() => tap(browsers[reporter], 'report-body'));
     const views = await all(four, view => view.phase === 'meeting' && view.bodies.length === 0 &&
       view.active_meeting?.trigger === 'body_report' && view.browser_sabotage.crisis === null);
     const meeting = hash(views[0].active_meeting.meeting);

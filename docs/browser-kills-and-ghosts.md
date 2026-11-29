@@ -2,7 +2,7 @@
 
 A living impostor with a verified role can use **Kill** or press **Q** on the ship map. The button selects the nearest living target in range with an unobstructed line of sight. It displays the remaining native cooldown and waits for native confirmation. Closed doors and walls use the same map geometry as movement and repair reach.
 
-A living player next to a body can use **Report body** to open a meeting. The report cites the public death action. Opening a meeting clears the bodies and cancels a critical crisis if the report reached native state before its deadline. Emergency meetings remain blocked during a critical crisis.
+A living player next to a body can use **Report body** to open a meeting. The request cites the public death action. The host opens one native meeting for the body. Opening that meeting clears the bodies and cancels a critical crisis if the report reached native state before its deadline. Emergency meetings remain blocked during a critical crisis.
 
 Death or ejection changes the player's native life state. Ghosts move through walls and doors and can finish crewmate tasks. They cannot vote, report bodies, call emergency meetings, or repair sabotage. Dead impostors retain sabotage in a round that is still playing. Rendering and voice consumers can read the exact Lobby's `get_browser_game_state(lobby).players[].dead` or `get_authoritative_game_view(...).seats[].dead`. Final ghost visuals and voice policy are integration work for Agents 4 and 5.
 
