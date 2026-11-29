@@ -1,0 +1,88 @@
+diff --git a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
+index 71da239..66e9d23 100644
+--- a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
++++ b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
+@@ -88,16 +88,19 @@ fn record_join(lobby: ActionHash, player: AgentPubKey, display_name: String) ->
+ pub struct BrowserHostOptions {
+     pub display_name: String,
+     pub tasks_per_player: Option<u32>,
++    pub player_count: Option<u16>,
+ }
+ 
+-fn open_lobby(tasks_per_player: Option<u32>, code: String, existing: Option<&Record>, display_name: String) -> ExternResult<Record> {
++fn open_lobby(tasks_per_player: Option<u32>, player_count: Option<u16>, code: String, existing: Option<&Record>, display_name: String) -> ExternResult<Record> {
+     let count = tasks_per_player.unwrap_or(1);
++    let player_count = player_count.unwrap_or(3);
++    if !matches!(player_count, 3 | 4) { return Err(browser_error("invalid player count")); }
+     if !matches!(count, 1 | 3 | 6 | 18) { return Err(browser_error("invalid task count")); }
+     let root = if let Some(record) = existing {
+         record.action_address().clone()
+     } else {
+         create_entry(EntryTypes::Lobby(Lobby {
+-            code: code.clone(), player_count: 3, impostor_count: 1, task_target: count * 2,
++            code: code.clone(), player_count, impostor_count: 1, task_target: count * u32::from(player_count - 1),
+         }))?
+     };
+     // Publish the host's seat before advertising the code to guests.
+@@ -112,15 +115,16 @@ pub fn create_browser_lobby(input: BrowserHostOptions) -> ExternResult<Record> {
+     let lobbies = local_lobbies()?;
+     if let Some(latest) = lobbies.last() {
+         let lobby = app_entry::<Lobby>(latest).ok_or_else(|| browser_error("invalid local lobby"))?;
+-        return open_lobby(input.tasks_per_player, lobby.code, Some(latest), input.display_name);
++        return open_lobby(input.tasks_per_player, input.player_count, lobby.code, Some(latest), input.display_name);
+     }
+     let id: String = random_bytes(16)?.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+-    open_lobby(input.tasks_per_player, format!("{BROWSER_LOBBY_PREFIX}{id}"), None, input.display_name)
++    open_lobby(input.tasks_per_player, input.player_count, format!("{BROWSER_LOBBY_PREFIX}{id}"), None, input.display_name)
+ }
+ 
+ #[derive(Serialize, Deserialize, Debug)]
+ pub struct NewBrowserGame {
+     pub tasks_per_player: Option<u32>,
++    pub player_count: Option<u16>,
+     pub previous_lobby: ActionHash,
+     pub display_name: String,
+ }
+@@ -145,11 +149,11 @@ pub fn new_browser_game(input: NewBrowserGame) -> ExternResult<Record> {
+                 app_entry::<RoleCommit>(r).is_some_and(|c| &c.lobby == latest.action_address())
+             })
+         {
+-            return open_lobby(input.tasks_per_player, code, Some(latest), input.display_name);
++            return open_lobby(input.tasks_per_player, input.player_count, code, Some(latest), input.display_name);
+         }
+         return Err(browser_error("stale lobby: open the host's latest game"));
+     }
+-    open_lobby(input.tasks_per_player, code, None, input.display_name)
++    open_lobby(input.tasks_per_player, input.player_count, code, None, input.display_name)
+ }
+ 
+ #[derive(Serialize, Deserialize, Debug)]
+@@ -211,7 +215,7 @@ pub fn start_browser_round(action: ActionHash) -> ExternResult<CommitOnlyResult>
+     if records.iter().any(|r| app_entry::<GameResult>(r).is_some()) {
+         return Err(browser_error("this lobby is completed"));
+     }
+-    let count = lobby.task_target.div_ceil(2) as usize;
++    let count = lobby.task_target.div_ceil(u32::from(lobby.player_count - lobby.impostor_count)) as usize;
+     let dealt = ensure_role_commit_in(records, action.clone(), host, lobby)?;
+     let local = query(ChainQueryFilter::new().include_entries(true))?;
+     let task_list = if let Some(record) = local.iter()
+diff --git a/dnas/game/zomes/integrity/game_integrity/src/lib.rs b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
+index d67e71c..7164651 100644
+--- a/dnas/game/zomes/integrity/game_integrity/src/lib.rs
++++ b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
+@@ -663,9 +663,14 @@ fn validate_entry(
+                 Ok(_) => {}
+             }
+             if l.code.starts_with(BROWSER_LOBBY_PREFIX) {
++                let valid_task_target = match l.player_count {
++                    3 => matches!(l.task_target, 1 | 2 | 6 | 12 | 36),
++                    4 => matches!(l.task_target, 3 | 9 | 18 | 54),
++                    _ => false,
++                };
+                 if !browser_lobby_code_valid(&l.code)
+                     || !matches!(parse_game_seed(&dna_info()?.modifiers.network_seed), Ok(SeedOwner::Host(_)))
+-                    || (l.player_count, l.impostor_count) != (3, 1) || !matches!(l.task_target, 1 | 2 | 6 | 12 | 36) {
++                    || l.impostor_count != 1 || !valid_task_target {
+                     return invalid("invalid host-bound browser lobby code or settings");
+                 }
+                 if let Some(previous) = browser_previous_result(&l.code) {

@@ -202,6 +202,8 @@ def fixture(args, scratch):
     host_file = scratch / "host.pub"
     config = {
         "mode": "fixture", "frontend": front, "gateway": gateway, "fixtureSpki": spki,
+        "acceptanceSuite": args.suite,
+        "sabotageFixture": args.suite == "sabotage",
         "fixtureSecret": str(paths["admin_secret_file"]), "hostFile": str(host_file),
         "fixtureAdmissionDb": str(paths["gateway_session_db"]),
         "profiles": list(map(str, profiles)), "hwc": str(args.hwc),
@@ -216,7 +218,8 @@ def fixture(args, scratch):
         release = scratch / "release"
         env = {**os.environ, "BROWSER_ALPHA_CI_PROFILE": "1"}
         run_checked(["bash", str(RELEASE / "build.sh"), str(args.game), str(args.hwc), host,
-                     seed, str(args.gateway), str(release)], "EXACT_FIXTURE_RELEASE_BUILD", log, env=env)
+                     seed, str(args.gateway), str(release),
+                     *([str(args.candidate_gateway_pins)] if args.candidate_gateway_pins else [])], "EXACT_FIXTURE_RELEASE_BUILD", log, env=env)
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         manifest = verify(release, revision, "EPHEMERAL_CI_ONLY")
         archive = scratch / "chromium-runtime.zip"
@@ -224,7 +227,7 @@ def fixture(args, scratch):
         gate("EXACT_CHROMIUM_RELEASE_BUILD", digest(archive) == digest(release / EXTENSION))
         print("EXACT_FIXTURE_RELEASE_BUILD=PASS", flush=True)
         print("Fixture DNA", manifest["game"]["dna_hash"], flush=True)
-        for item in (HAPP, "chromium-hwc.zip", "firefox-desktop-hwc.zip", "backend/movement-relay.mjs"):
+        for item in ("backend/game.dna", GATEWAY, HAPP, "chromium-hwc.zip", "firefox-desktop-hwc.zip", "backend/movement-relay.mjs"):
             print(manifest["artifacts"][item], item, flush=True)
         activate_site(paths["static_root"], release_files(release, public))
         gateway_env = {**gateway_environment(public, paths), "RUST_LOG": "warn,h2hc_linker::routes::publish=info"}
@@ -447,6 +450,8 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player"], default="unified")
+    cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
     live.add_argument("--round", action="store_true")
@@ -462,6 +467,8 @@ def main():
     if args.mode == "operator":
         run_operator(args)
         return
+    if args.suite == "sabotage" and not args.candidate_gateway_pins:
+        parser.error("The sabotage suite requires the packaged candidate gateway")
     if args.report.exists():
         raise SystemExit("Use a new evidence path")
     try:

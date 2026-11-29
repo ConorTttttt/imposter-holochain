@@ -21,7 +21,7 @@ export async function prepareMovement(browser, name) {
       return clearRect.apply(this, args);
     };
     prototype.fillText = function (label, x, y, ...args) {
-      if (this.canvas.closest('#gameplay-map') && /^Map (Host|Chrome|Firefox)$/.test(label)) {
+      if (this.canvas.closest('#gameplay-map') && /^Map (Host|Chrome|Firefox|Chrome B)$/.test(label)) {
         points[label] = [x, y];
         window.gameplayCameraX = this.getTransform().e;
       }
@@ -66,7 +66,7 @@ export async function checkMovement(browsers, until) {
   await until(async () => Math.abs((await positions(host))[names[0]][1] + 27.5 - wall) < 1);
 }
 
-async function walk(browser, name, until, waypoints) {
+export async function walk(browser, name, until, waypoints) {
   await browser.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
   const local = async () => {
     const pos = (await positions(browser))?.[name];
@@ -96,7 +96,7 @@ export async function callEmergencyMeeting(browser, name, until) {
   }));
 }
 
-export async function checkChat(browsers, until, scope) {
+export async function checkChat(browsers, until, scope, firefox = browsers.at(-1)) {
   await until(async () => {
     const ready = await Promise.all(browsers.map(browser => browser.evaluate(() => {
       const chat = document.getElementById('browser-chat');
@@ -112,7 +112,7 @@ export async function checkChat(browsers, until, scope) {
   }, text);
   const fromFirefox = scope + ' from Firefox <b>literal text</b>';
   const fromChromium = scope + ' from Chromium';
-  await send(browsers[2], fromFirefox);
+  await send(firefox, fromFirefox);
   await send(browsers[0], fromChromium);
   await Promise.all(browsers.map(browser => until(() => browser.evaluate(({fromFirefox, fromChromium}) => {
     const log = document.getElementById('browser-chat-log');

@@ -79,14 +79,16 @@ function matchesRoster(snapshot, agents) {
     && agents.every(agent => snapshot.players.some(player => hash(player.key) === agent));
 }
 
-export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay}) {
+export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false}) {
   const [host, guestA, guestB, firefox] = browsers;
+  const seatCount = fourPlayer ? 4 : 3;
+  const fixtureNames = fourPlayer ? [names[0], names[1], 'Map Chrome B', names[2]] : names;
   await step('FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
     await Promise.all(browsers.map(browser => browser.navigate(page)));
     await Promise.all(browsers.map(browser => until(() => ready(browser), 45000)));
   });
 
-  await Promise.all(browsers.map((browser, i) => prepareMovement(browser, names[[0,1,1,2][i]])));
+  await Promise.all(browsers.map((browser, i) => prepareMovement(browser, fixtureNames[fourPlayer ? i : [0, 1, 1, 2][i]])));
 
   async function uiAction(browser, button, kind) {
     await until(() => click(browser, button, kind));
@@ -98,7 +100,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
   async function waitRoster(browser, lobby, indexes) {
     return until(async () => {
       const snapshot = await state(browser, lobby);
-      return snapshot.phase === 'lobby' && snapshot.player_count === 3 &&
+      return snapshot.phase === 'lobby' && snapshot.player_count === seatCount &&
         matchesRoster(snapshot, indexes.map(i => agents[i])) && snapshot;
     });
   }
@@ -119,8 +121,10 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       for (const index of memberIndexes) assert(!(await text(browsers[index], 'browser-chat-log')).includes('GAME_1'));
     }
     const outsider = agents.findIndex((_, index) => !memberIndexes.includes(index));
-    await step(prefix + '_UNSEATED_RELAY_MEMBERSHIP_DENIED',
-      () => checkUnseatedRelay(browsers[outsider], dna, lobby, agents[outsider]));
+    if (!fourPlayer) {
+      await step(prefix + '_UNSEATED_RELAY_MEMBERSHIP_DENIED',
+        () => checkUnseatedRelay(browsers[outsider], dna, lobby, agents[outsider]));
+    }
     await Promise.all(memberIndexes.map(i => waitRoster(browsers[i], lobby, memberIndexes)));
     await step(prefix + '_LOBBY_CHAT', () => checkChat(memberIndexes.map(i => browsers[i]), until, prefix));
     const commit = await step(prefix + '_START_ROUND_BUTTON_AND_NATIVE_COMMIT', async () => {
@@ -139,12 +143,15 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
           JSON.stringify(view.seats.map(seat => hash(seat.agent)).sort()) !==
             JSON.stringify(memberIndexes.map(i => agents[i]).sort()) ||
           hash(view.seats[snapshot.my_seat].agent) !== agents[index]) return null;
-      return {root: Buffer.from(Object.values(view.merkle_root)).toString('hex'), seat: snapshot.my_seat};
+      if (fourPlayer && (snapshot.task_target !== 3 || snapshot.tasks.length !== 1)) return null;
+      return {root: Buffer.from(Object.values(view.merkle_root)).toString('hex'), seat: snapshot.my_seat,
+        roster: view.seats.map(seat => hash(seat.agent))};
     })));
-    const root = await step(prefix + '_THREE_MATCHING_NATIVE_VIEWS', async () => {
+    const root = await step(prefix + (fourPlayer ? '_FOUR_MATCHING_NATIVE_VIEWS' : '_THREE_MATCHING_NATIVE_VIEWS'), async () => {
       const views = await verifyNative();
-      assert.equal(new Set(views.map(view => view.seat)).size, 3);
+      assert.equal(new Set(views.map(view => view.seat)).size, seatCount);
       assert.equal(new Set(views.map(view => view.root)).size, 1);
+      assert.equal(new Set(views.map(view => JSON.stringify(view.roster))).size, 1);
       assert.match(views[0].root, /^[0-9a-f]{64}$/);
       return views[0].root;
     });
@@ -152,9 +159,9 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
       return role === 0 || role === 1 ? {role} : null;
     }, 180000);
-    const roles = await step(prefix + '_NATIVE_HOST_OPENING_AND_TWO_HPKE_RECEIPTS', async () => {
+    const roles = await step(prefix + (fourPlayer ? '_NATIVE_HOST_OPENING_AND_THREE_HPKE_RECEIPTS' : '_NATIVE_HOST_OPENING_AND_TWO_HPKE_RECEIPTS'), async () => {
       const values = await Promise.all(memberIndexes.map(ownRole));
-      assert.equal(values.filter(value => value.role === 0).length, 2);
+      assert.equal(values.filter(value => value.role === 0).length, seatCount - 1);
       await verifyNative();
       await Promise.all(memberIndexes.map(index => until(async () =>
         (await text(browsers[index], 'my-role')).startsWith('Your verified role:'))));
@@ -163,28 +170,30 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     if (duringPlay) await duringPlay({commit, root, ownRole, roles, verifyNative});
     const final = await step(prefix + '_ALIGN_ENGINE_AND_NATIVE_CREW_WIN', async () => {
       const players = memberIndexes.map(i => browsers[i]);
-      await Promise.all(players.map((browser, i) => prepareMovement(browser, names[i])));
-      await step(prefix + '_MOVEMENT_COLLISION_CAMERA', () => checkMovement(players, until));
-      await step(prefix + '_MOVEMENT_RECONNECT', async () => {
-        const observe = (browser, connected) => until(() => browser.evaluate(connected => {
-          const status = document.getElementById('movement-status').textContent;
-          return connected ? status === 'Movement connected' : status.includes('reconnecting');
-        }, connected));
-        if (interruptRelay) {
-          await interruptRelay(() => Promise.all(players.map(b => observe(b, false))));
-        } else {
-          await players[0].evaluate(() => window.dispatchEvent(new Event('pagehide')));
-          await observe(players[0], false);
-        }
-        await Promise.all(players.map(b => observe(b, true)));
-      });
+      await Promise.all(players.map((browser, i) => prepareMovement(browser, fixtureNames[i])));
+      if (!fourPlayer) {
+        await step(prefix + '_MOVEMENT_COLLISION_CAMERA', () => checkMovement(players, until));
+        await step(prefix + '_MOVEMENT_RECONNECT', async () => {
+          const observe = (browser, connected) => until(() => browser.evaluate(connected => {
+            const status = document.getElementById('movement-status').textContent;
+            return connected ? status === 'Movement connected' : status.includes('reconnecting');
+          }, connected));
+          if (interruptRelay) {
+            await interruptRelay(() => Promise.all(players.map(b => observe(b, false))));
+          } else {
+            await players[0].evaluate(() => window.dispatchEvent(new Event('pagehide')));
+            await observe(players[0], false);
+          }
+          await Promise.all(players.map(b => observe(b, true)));
+        });
+      }
       const crew = roles.map((value,i) => value.role === 0 ? i : -1).filter(i => i >= 0);
       const caller = roles.findIndex(value => value.role === 1);
-      await step(prefix + '_ENGINE_MINIGAME', () => completeEngineTask(players[crew[0]], names[crew[0]], until));
+      await step(prefix + '_ENGINE_MINIGAME', () => completeEngineTask(players[crew[0]], fixtureNames[crew[0]], until));
       await step(prefix + '_NATIVE_TASK_PROGRESS', () => Promise.all(players.map(b => until(async () => (await state(b, lobby)).tasks_done === 1))));
       const eject = prefix === 'GAME_2';
       const target = eject ? (await state(players[caller], lobby)).my_seat : null;
-      await step(prefix + '_EMERGENCY_BUTTON', () => callEmergencyMeeting(players[caller], names[caller], until));
+      await step(prefix + '_EMERGENCY_BUTTON', () => callEmergencyMeeting(players[caller], fixtureNames[caller], until));
       await checkChat(players, until, prefix + ' meeting');
       if (previousMeeting) {
         await denied(players[0], 'browser_resolve_meeting', {lobby: raw(lobby), ballot: raw(previousMeeting)},
@@ -193,29 +202,45 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       await Promise.all(players.map(b => until(() => click(b, eject ? 'vote-seat-' + target : 'vote-skip'), 45000)));
       await Promise.all(players.map(b => until(async () => {
         const m = (await state(b, lobby)).active_meeting;
-        return m?.committed.length === 3 && m.revealed.length === 3 &&
-          m.votes.length === 3 && m.votes.every(v => v.choice === target) &&
+        return m?.committed.length === seatCount && m.revealed.length === seatCount &&
+          m.votes.length === seatCount && m.votes.every(v => v.choice === target) &&
           (eject ? m.resolved?.kind === 'ejected' && m.resolved.seat === target : m.resolved?.kind === 'no_ejection');
       }, 60000)));
       if (!eject) {
         await Promise.all(players.map(b => until(() => click(b, 'meeting-back'))));
-        await completeEngineTask(players[crew[1]], names[crew[1]], until);
+        for (const index of crew.slice(1)) await completeEngineTask(players[index], fixtureNames[index], until);
       }
-      const completed = eject ? 1 : 2;
+      const completed = eject ? 1 : seatCount - 1;
       return Promise.all(memberIndexes.map(index => until(async () => {
         const browser = browsers[index];
         if (await text(browser, 'round-state') !== 'Phase: Ended · Crew wins' ||
-            await text(browser, 'task-progress') !== `Task completions: ${completed}/2`) return null;
+            await text(browser, 'task-progress') !== `Task completions: ${completed}/${seatCount - 1}`) return null;
         const snapshot = await state(browser, lobby);
         const view = await exactView(browser, lobby, commit);
         if (snapshot.phase !== 'ended' || snapshot.result?.outcome !== 'crew_win' ||
-            snapshot.result.tasks_done !== completed || view.phase !== 'ended') return null;
+            snapshot.result.tasks_done !== completed || snapshot.result.tasks_total !== seatCount - 1 || view.phase !== 'ended') return null;
         assert.equal(snapshot.my_role, roles[memberIndexes.indexOf(index)].role);
-        assert.equal(view.seats.length, 3);
+        assert.equal(view.seats.length, seatCount);
         return {meeting: hash(snapshot.active_meeting.meeting), result: snapshot.result, roster: view.seats.map(seat => hash(seat.agent))};
       })));
     });
     return {commit, root, final};
+  }
+
+  if (fourPlayer) {
+    await host.evaluate(() => { document.getElementById('player-count').value = '4'; });
+    const lobby = await step('FOUR_PLAYER_LOBBY_CREATED', () => uiAction(host, 'create-lobby', 'create'));
+    const {code} = await waitRoster(host, lobby, [0]);
+    await denied(host, 'start_browser_round', raw(lobby), /full|seat|players/i);
+    for (const index of [1, 2, 3]) {
+      await step(ids[index] + '_JOINED_NATIVE_SEAT', () =>
+        join(index, lobby, code, Array.from({length: index + 1}, (_, i) => i)));
+    }
+    await step('FOUR_PLAYER_VOTE_AND_TASK_WIN', async () => {
+      const {final} = await play('FOUR_PLAYER', lobby, [0, 1, 2, 3]);
+      for (const row of final) assert.deepEqual(row, final[0]);
+    });
+    return;
   }
 
   const first = await step('GAME_1_CREATED_BY_CHROMIUM_HOST', async () => {
