@@ -165,6 +165,8 @@ export function createRestrictedRoleService(s){
      const {cell,game,lease}=await read();
      if(typeof json!=='string')throw Error('role frame must come from authenticated WS parser');
      const packet=parseRoleFrame(json);
+     if(packet.operation!=='role_request_v1'&&packet.operation!=='role_delivery_v1')
+       throw Error('role service only accepts role frames');
      if(!eq(packet.commit,game.commit.action)||!eq(packet.dna,cell.dna)||
         !eq(packet.recipient,cell.agent))
        throw Error('wrong recipient, DNA or current RoleCommit');

@@ -9,6 +9,7 @@ import { BrowserMovement, type SignMovement } from "./movement.js";
 import type { Point } from "./movement-wire.js";
 import { browserAssignments, mountBrowserTasks } from "./tasks.js";
 import type { CallMeeting } from "./meetings.js";
+import { closedSabotageRooms, mountBrowserSabotage, sabotageVision, type SabotageBinding } from "./sabotage.js";
 
 type Player = {
   key: unknown;
@@ -32,9 +33,11 @@ type State = {
   bodies: { key: unknown; at: Point | null }[];
   emergency_ready_at: number | null;
   emergencies_left: number;
-  crisis: unknown;
+  crisis: CanvasView["crisis"];
+  lights_out?: boolean;
+  comms_out?: boolean;
   doors_closed: { room: number; until_ms: number }[];
-  settings: { player_speed: number };
+  settings: { player_speed: number; crew_vision?: number; impostor_vision?: number };
 };
 
 type MapUpdate = {
@@ -42,6 +45,7 @@ type MapUpdate = {
   state: State | null;
   dna?: string;
   lobby?: string;
+  sabotage?: SabotageBinding;
   identity: string | null;
   sign?: SignMovement;
   role: 0 | 1 | null;
@@ -62,7 +66,8 @@ export function mountBrowserMap() {
   const status = panel.querySelector<HTMLElement>("#movement-status")!;
   const location = panel.querySelector<HTMLElement>("#ship-location")!;
   const roster = panel.querySelector<HTMLOListElement>("#movement-players")!;
-  const tasks = mountBrowserTasks(panel, canvas);
+  const sabotage = mountBrowserSabotage(panel, canvas);
+  const tasks = mountBrowserTasks(panel, canvas, () => sabotage.canRepair);
   const emergency = panel.querySelector<HTMLButtonElement>("#call-emergency")!;
   const report = panel.querySelector<HTMLButtonElement>("#report-body")!;
   const meetingStatus = panel.querySelector<HTMLElement>("#map-meeting-status")!;
@@ -74,6 +79,8 @@ export function mountBrowserMap() {
   let movement: BrowserMovement | null = null;
   let players: (Omit<Player, "key"> & { agent: string })[] = [];
   let assigned: number[] = [];
+  let selectedSabotage: SabotageBinding | null = null;
+  let verifiedRole: 0 | 1 | null = null;
   const peers = new Set<string>();
   let airlock: Airlock = { phase: "idle" };
   let previous = 0;
@@ -87,7 +94,7 @@ export function mountBrowserMap() {
 
   canvas.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
-    if (!MOVEMENT_KEYS.has(key) || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!MOVEMENT_KEYS.has(key) || key === "s" && event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
     keys.add(key);
   });
@@ -123,7 +130,9 @@ export function mountBrowserMap() {
     const elapsed = Math.min(Math.max(0, now - previous), 50);
     previous = now;
     const wallTime = Date.now();
-    const closed = state.doors_closed.filter((door) => door.until_ms > wallTime).map((door) => door.room);
+    const snapshot = selectedSabotage?.snapshot;
+    const closed = snapshot ? closedSabotageRooms(snapshot, sabotage.nativeTime(now)) :
+      state.doors_closed.filter((door) => door.until_ms > wallTime).map((door) => door.room);
     const local = players.find((player) => player.agent === identity);
     if (!local) return;
     airlock = local.dead ? { phase: "idle" } : airlockStep(airlock, self.x, self.y, wallTime);
@@ -132,7 +141,7 @@ export function mountBrowserMap() {
     const dx = Number(keys.has("d") || keys.has("arrowright")) - Number(keys.has("a") || keys.has("arrowleft"));
     const dy = Number(keys.has("s") || keys.has("arrowdown")) - Number(keys.has("w") || keys.has("arrowup"));
     const direction = Math.hypot(dx, dy);
-    if (direction && !tasks.active) {
+    if (direction && !tasks.active && !sabotage.active) {
       const distance = WALK_SPEED * state.settings.player_speed / 100 * elapsed / (1000 / 60);
       const steps = Math.ceil(distance / WALK_SPEED);
       for (let i = 0; i < steps; i++) {
@@ -140,15 +149,19 @@ export function mountBrowserMap() {
         self = moveWithin(self.x, self.y, dx * step, dy * step, local.dead, walls);
       }
     }
+    const lightsOut = snapshot ? !!snapshot.lights : !!state.lights_out;
+    const commsOut = snapshot ? !!snapshot.comms : !!state.comms_out;
+    const crisis = snapshot ? snapshot.crisis : state.crisis;
+    const fixing = sabotage.tick(self, walls, local.dead, !!direction || tasks.active || sabotage.active, now);
     tasks.tick(self, walls, now);
     const inReach = (point: Point) =>
       dist(self.x, self.y, point.x, point.y) < USE_RADIUS && lineOfSight(self.x, self.y, point.x, point.y, walls);
     atEmergency = !local.dead && inReach(EMERGENCY);
-    emergency.disabled = !atEmergency || meetingPending || tasks.active || state.emergencies_left < 1 || Boolean(state.crisis) ||
+    emergency.disabled = !atEmergency || meetingPending || tasks.active || state.emergencies_left < 1 || Boolean(crisis || snapshot?.expired_crisis) ||
       state.emergency_ready_at == null || wallTime < state.emergency_ready_at;
     reportTarget = local.dead ? null : bodies.find(inReach)?.key ?? null;
     report.hidden = !bodies.length;
-    report.disabled = !reportTarget || meetingPending || tasks.active;
+    report.disabled = !reportTarget || meetingPending || tasks.active || !!snapshot?.expired_crisis;
     movement?.tick(now, self, peers);
     const dots: CanvasView["dots"] = [];
     const rows = [];
@@ -164,10 +177,13 @@ export function mountBrowserMap() {
     }
     draw(ctx, {
       dots, walls, airlockDoors, closedDoors: DOORS.filter((door) => closed.includes(door.room)).map((door) => door.wall),
-      bodies, atEmergency, lightsOut: false, atLights: false, atComms: false, commsOut: false,
-      atVitals: false, atSecurity: false, crisis: null, killRadius: 0, nearVent: null,
-      myTasks: assigned, myDone: tasks.done,
-      taskHold: null, tasksDoneTotal: state.tasks_done, taskTarget: state.task_target, vision: null,
+      bodies, atEmergency, lightsOut, atLights: fixing.atLights, atComms: fixing.atComms, commsOut,
+      atVitals: false, atSecurity: false, crisis, killRadius: 0, nearVent: null,
+      myTasks: commsOut ? [] : assigned, myDone: tasks.done,
+      taskHold: fixing.progress === null ? null : { ...self, progress: fixing.progress },
+      tasksDoneTotal: state.tasks_done, taskTarget: state.task_target,
+      vision: sabotageVision((verifiedRole === 1 ? state.settings.impostor_vision : state.settings.crew_vision) ?? 0,
+        verifiedRole, local.dead, lightsOut),
     });
     const transportStatus = movement?.connected ? "Movement connected" : "Movement reconnecting · you can still explore";
     if (status.textContent !== transportStatus) status.textContent = transportStatus;
@@ -186,7 +202,7 @@ export function mountBrowserMap() {
   }
 
   return {
-    update({ authenticated, state: latest, dna, lobby, identity: agent, sign, hash, role, submit, callMeeting, toBytes }: MapUpdate) {
+    update({ authenticated, state: latest, dna, lobby, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, callMeeting, toBytes }: MapUpdate) {
       const usable = authenticated && dna && agent && latest && lobby &&
         latest.phase === "playing" && Number.isInteger(latest.my_seat);
       if (!usable || !latest || !agent || !dna || !lobby) {
@@ -196,6 +212,8 @@ export function mountBrowserMap() {
         frame = 0;
         movement?.stop();
         tasks.update(null);
+        sabotage.update(null, false, null);
+        selectedSabotage = null;
         state = null;
         contactMeeting = undefined;
         return;
@@ -210,6 +228,9 @@ export function mountBrowserMap() {
       }
       identity = agent;
       state = latest;
+      verifiedRole = role;
+      selectedSabotage = lobby && latestSabotage?.snapshot.lobby === lobby ? latestSabotage : null;
+      sabotage.update(selectedSabotage, true, role);
       contactMeeting = callMeeting;
       players = latest.players.filter((player) => Number.isInteger(player.seat)).map((player) => ({
         name: player.name, seat: player.seat, dead: player.dead, color: player.color, agent: hash(player.key),
@@ -225,6 +246,7 @@ export function mountBrowserMap() {
       assigned = role != null ? objectives.map((task) => task.id) : [];
       tasks.update({
         scope: nextScope, role, assigned: objectives, done: latest.my_tasks_done, submit,
+        disrupted: selectedSabotage ? !!selectedSabotage.snapshot.comms : !!latest.comms_out,
       });
       panel.hidden = false;
       if (!frame) {

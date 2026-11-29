@@ -32,10 +32,10 @@ const SIGN_PREFIX=utf8('IMPOSTER-H2HC-ROLE-SIGNED\0\x01');
 const AAD_PREFIX=utf8('IMPOSTER-H2HC-ROLE-AAD\0\x01');
 export const HPKE_INFO=utf8('imposter.h2hc.private-role/hpke-v1');
 export const WIRE_DOMAIN='imposter.h2hc.private-role.v1';
-export const OPERATIONS=Object.freeze({role_request_v1:1,role_delivery_v1:2});
+export const OPERATIONS=Object.freeze({role_request_v1:1,role_delivery_v1:2,sabotage_request_v1:3});
 const operation=a=>{const k=a.operation??a.type;if(!Object.hasOwn(OPERATIONS,k))throw Error('unsupported role operation');return k;};
 function keyTranscript(a){return concat(KEY_PREFIX,chkHash(a.dna,'dna'),chkHash(a.agent,'agent'),id(a.keyId,'key ID'),bytes(a.publicKey,32,'X25519 public key'),u64(a.epoch),u64(a.notBefore),u64(a.notAfter));}
-function roleHeader(a){const op=operation(a);const reply=a.inReplyTo??null;if(op==='role_request_v1'&&reply!==null)throw Error('role request cannot reply');return concat(new Uint8Array([OPERATIONS[op]]),chkHash(a.dna,'dna'),chkHash(a.sender,'agent'),chkHash(a.recipient,'agent'),chkHash(a.commit,'action'),u16(a.seat),id(a.keyId,'key ID'),positiveEpoch(a.keyEpoch),id(a.messageId,'message ID'),u64(a.createdAt),u64(a.expiresAt),new Uint8Array([reply===null?0:1]),...(reply===null?[]:[id(reply,'in_reply_to')]));}
+function roleHeader(a){const op=operation(a);const reply=a.inReplyTo??null;if(op!=='role_delivery_v1'&&reply!==null)throw Error('role request cannot reply');return concat(new Uint8Array([OPERATIONS[op]]),chkHash(a.dna,'dna'),chkHash(a.sender,'agent'),chkHash(a.recipient,'agent'),chkHash(a.commit,'action'),u16(a.seat),id(a.keyId,'key ID'),positiveEpoch(a.keyEpoch),id(a.messageId,'message ID'),u64(a.createdAt),u64(a.expiresAt),new Uint8Array([reply===null?0:1]),...(reply===null?[]:[id(reply,'in_reply_to')]));}
 function aadBytes(a){return concat(AAD_PREFIX,roleHeader(a));}
 function roleTranscript(a){const ct=bytes(a.ciphertext,null,'ciphertext');if(ct.length<16||ct.length>4096)throw Error('ciphertext length');return concat(SIGN_PREFIX,roleHeader(a),bytes(a.enc,32,'HPKE enc'),u32(ct.length),ct);}
 async function verify(signature,agent,transcript){bytes(signature,64,'signature');chkHash(agent,'agent');const pub=await crypto.subtle.importKey('raw',agent.slice(3,35),'Ed25519',false,['verify']);return crypto.subtle.verify('Ed25519',pub,signature,transcript);}
@@ -55,15 +55,81 @@ export async function verifyKeyAttestation(a,{dna,agent,minEpoch=1,now=Date.now(
  if(!await verify(a.signature,a.agent,keyTranscript(a)))throw Error('forged key attestation');
  return true;
 }
+async function sealFrame(header, publicKey, plaintext, sign, info) {
+ const {enc,ciphertext}=await seal(publicKey,plaintext,aadBytes(header),info);
+ const packet={...header,enc,ciphertext};
+ return {...packet,signature:await trustedSign(sign,header.sender,roleTranscript(packet))};
+}
 /** Key lookup is NOT a gateway API; caller must supply separately authenticated enrollment. */
 export async function makeRoleMessage({operation:op,dna,sender,recipient,commit,seat,attestation,roleBytes,sign,now=Date.now(),inReplyTo=null}){
- if(!Object.hasOwn(OPERATIONS,op))throw Error('unsupported role operation');
+ if(op!=='role_request_v1'&&op!=='role_delivery_v1')throw Error('unsupported role operation');
  await verifyKeyAttestation(attestation,{dna,agent:recipient,now});
  if(!(roleBytes instanceof Uint8Array)||roleBytes.length>4080)throw Error('invalid role payload');
- const a={operation:op,dna,sender,recipient,commit,seat,keyId:attestation.keyId,keyEpoch:attestation.epoch,messageId:randomId(),createdAt:now,expiresAt:now+30000,inReplyTo};
- const {enc,ciphertext}=await seal(attestation.publicKey,roleBytes,aadBytes(a),HPKE_INFO);
- const packet={...a,enc,ciphertext};
- return {...packet,signature:await trustedSign(sign,sender,roleTranscript(packet))};
+ const header={operation:op,dna,sender,recipient,commit,seat,keyId:attestation.keyId,keyEpoch:attestation.epoch,
+   messageId:randomId(),createdAt:now,expiresAt:now+30000,inReplyTo};
+ return sealFrame(header,attestation.publicKey,roleBytes,sign,HPKE_INFO);
+}
+
+const SABOTAGE_INFO=utf8('imposter.h2hc.sabotage/hpke-v1');
+const SABOTAGE_PREFIX=utf8('IMPOSTER-HWC-SABOTAGE\0\x01');
+const CRISES=['reactor','life_support','nav_drift'];
+const SABOTAGE_TTL_MS=10000;
+const encodeSabotage=action=>{
+ if(!action||typeof action!=='object')throw Error('sabotage action missing');
+ switch(action.kind){
+   case 'lights': assertFields(action,['kind']);return Uint8Array.of(0,0);
+   case 'comms': assertFields(action,['kind']);return Uint8Array.of(1,0);
+   case 'doors':
+     assertFields(action,['kind','room']);
+     if(Number.isInteger(action.room)&&action.room>=0&&action.room<14)return Uint8Array.of(2,action.room);
+     break;
+   case 'crisis': {
+     assertFields(action,['kind','crisis']);
+     const kind=CRISES.indexOf(action.crisis);
+     if(kind>=0)return Uint8Array.of(3,kind);
+     break;
+   }
+ }
+ throw Error('unsupported sabotage action');
+};
+const decodeSabotage=([kind,parameter])=>{
+ if(kind===0&&parameter===0)return {kind:'lights'};
+ if(kind===1&&parameter===0)return {kind:'comms'};
+ if(kind===2&&parameter<14)return {kind:'doors',room:parameter};
+ if(kind===3&&parameter<CRISES.length)return {kind:'crisis',crisis:CRISES[parameter]};
+ throw Error('invalid sabotage payload');
+};
+function sabotageTranscript(frame,lobby,command){
+ return concat(SABOTAGE_PREFIX,chkHash(frame.dna,'dna'),chkHash(lobby,'action'),chkHash(frame.commit,'action'),
+   chkHash(frame.sender,'agent'),chkHash(frame.recipient,'agent'),positiveEpoch(frame.keyEpoch),
+   u64(frame.createdAt),u64(frame.expiresAt),id(frame.messageId,'message ID'),command);
+}
+export async function makeSabotageRequest({dna,lobby,sender,recipient,commit,seat,attestation,action,sign,now=Date.now()}){
+ const command=encodeSabotage(action);
+ await verifyKeyAttestation(attestation,{dna,agent:recipient,now});
+ const header={operation:'sabotage_request_v1',dna,sender,recipient,commit,seat,keyId:attestation.keyId,
+   keyEpoch:attestation.epoch,messageId:randomId(),createdAt:now,expiresAt:now+SABOTAGE_TTL_MS,inReplyTo:null};
+ const signature=await trustedSign(sign,sender,sabotageTranscript(header,lobby,command));
+ return sealFrame(header,attestation.publicKey,concat(lobby,command,signature),sign,SABOTAGE_INFO);
+}
+export async function openSabotageRequest(frame,{cellKey,game,now=Date.now()}){
+ if(operation(frame)!=='sabotage_request_v1'||!eq(frame.recipient,game.lobby.host)||
+   !eq(frame.commit,game.commit.action)||!eq(frame.sender,game.commit.seats[frame.seat])||
+   eq(frame.sender,frame.recipient)||frame.createdAt>now+1000||frame.expiresAt-frame.createdAt>SABOTAGE_TTL_MS)
+   throw Error('wrong sabotage routing or scope');
+ fresh(frame,now);
+ if(!eq(cellKey?.dna,frame.dna)||!eq(cellKey?.agent,frame.recipient)||!eq(cellKey?.keyId,frame.keyId)||
+   cellKey.epoch!==frame.keyEpoch||cellKey.attestation?.epoch!==frame.keyEpoch||
+   !eq(cellKey.publicKey,cellKey.attestation.publicKey))throw Error('wrong sabotage recipient key');
+ await verifyKeyAttestation(cellKey.attestation,{dna:frame.dna,agent:frame.recipient,now});
+ if(!await verify(frame.signature,frame.sender,roleTranscript(frame)))throw Error('invalid sabotage frame signature');
+ const plaintext=bytes(await openForCell(cellKey,frame.enc,frame.ciphertext,aadBytes(frame),SABOTAGE_INFO),105,'sabotage payload');
+ const lobby=plaintext.slice(0,39),command=plaintext.slice(39,41),signature=plaintext.slice(41);
+ if(!eq(lobby,game.lobby.action)||!await verify(signature,frame.sender,sabotageTranscript(frame,lobby,command)))
+   throw Error('wrong sabotage Lobby or intent signature');
+ return {round:{lobby,role_commit:frame.commit},dna:frame.dna,sender:frame.sender,recipient:frame.recipient,
+   recipient_epoch:frame.keyEpoch,issued_at_ms:frame.createdAt,expires_at_ms:frame.expiresAt,
+   nonce:Array.from(frame.messageId),action:decodeSabotage(command),signature};
 }
 export const makeRoleDelivery=opts=>makeRoleMessage({...opts,operation:'role_delivery_v1'});
 export const makeRoleRequest=opts=>makeRoleMessage({...opts,operation:'role_request_v1',inReplyTo:null});
