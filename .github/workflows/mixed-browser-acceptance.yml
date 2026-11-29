@@ -2,7 +2,7 @@ name: Unified Chromium and Firefox gameplay
 
 on:
   push:
-    branches: [integration/browser-extended-gameplay]
+    branches: [integration/browser-extended-gameplay, feature/browser-proximity-voice]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player]
+        suite: ${{ fromJSON(github.ref_name == 'feature/browser-proximity-voice' && '["voice","voice-four"]' || '["unified","sabotage","four-player"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -136,6 +136,11 @@ jobs:
           gh release download v2.10.2 -R caddyserver/caddy -p caddy_2.10.2_linux_amd64.tar.gz -D "$RUNNER_TEMP"
           printf '%s  %s\n' 747df7ee74de188485157a383633a1a963fd9233b71fbb4a69ddcbcc589ce4e2cc82dacf5dbbe136cb51d17e14c59daeb5d9bc92487610b0f3b93680b2646546 "$RUNNER_TEMP/caddy_2.10.2_linux_amd64.tar.gz" | sha512sum --check
           tar -xzf "$RUNNER_TEMP/caddy_2.10.2_linux_amd64.tar.gz" -C "$RUNNER_TEMP" caddy
+      - name: Install disposable voice fixture services (${{ matrix.suite }})
+        if: matrix.suite == 'voice' || matrix.suite == 'voice-four'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coturn pulseaudio pulseaudio-utils
       - name: Build the uninstrumented browser extensions
         run: |
           bash release/browser-alpha/build-extension.sh hwc
@@ -189,9 +194,28 @@ jobs:
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
+          driver=
+          pulse=
+          trap 'if [[ -n "$driver" ]]; then kill "$driver" 2>/dev/null || true; fi; if [[ -n "$pulse" ]]; then kill "$pulse" 2>/dev/null || true; fi' EXIT
+          if [[ "$ACCEPTANCE_SUITE" == voice || "$ACCEPTANCE_SUITE" == voice-four ]]; then
+            export PULSE_RUNTIME_PATH="$RUNNER_TEMP/imposter-voice-pulse"
+            mkdir -m 700 "$PULSE_RUNTIME_PATH"
+            # This private socket is shared only by the disposable fixture profiles.
+            pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no -n \
+              -L "module-native-protocol-unix socket=$PULSE_RUNTIME_PATH/native auth-anonymous=true" \
+              -L "module-null-sink sink_name=imposter_voice_fixture" >"$RUNNER_TEMP/voice-pulse.local.log" 2>&1 &
+            pulse=$!
+            export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
+            for attempt in {1..20}; do
+              if pactl info >/dev/null 2>&1; then break; fi
+              kill -0 "$pulse"
+              sleep 0.25
+            done
+            pactl set-default-sink imposter_voice_fixture
+          fi
+          # GeckoDriver spawns Firefox with the fixture's audio environment.
           "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 >"$RUNNER_TEMP/geckodriver.local.log" 2>&1 &
           driver=$!
-          trap 'kill "$driver" 2>/dev/null || true' EXIT
           curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
           gateway="$RUNNER_TEMP/candidate-gateway"
           python3 ci/alpha-operator/mixed-browser-run.py fixture --game game --hwc hwc --firefox firefox \

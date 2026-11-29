@@ -43,14 +43,14 @@ export async function nativeMembership(port: number, database: string) {
       return state.phase === "meeting" && !!state.active_meeting &&
         encodeHashToBase64(state.active_meeting.meeting) === channel;
     },
-    async seated(lobby: string, agent: string) {
+    async seated(lobby: string, agent: string, voice = false) {
       const view = await app.callZome({ cell_id: cell, zome_name: "game", fn_name: query,
         payload: { expected_lobby: decodeHashFromBase64(lobby), expected_role_commit: null,
           expected_recipient: null, expected_seat: null } }) as {
           dna: Uint8Array; lobby_action: Uint8Array; phase: string; seats: { agent: Uint8Array }[];
         };
       return encodeHashToBase64(view.dna) === installedDna && encodeHashToBase64(view.lobby_action) === lobby &&
-        ["lobby", "playing", "meeting"].includes(view.phase) && view.seats.some(s => encodeHashToBase64(s.agent) === agent);
+        (["lobby", "playing", "meeting"].includes(view.phase) || voice && view.phase === "ended") && view.seats.some(s => encodeHashToBase64(s.agent) === agent);
     },
   };
 }

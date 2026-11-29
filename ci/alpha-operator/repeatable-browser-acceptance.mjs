@@ -79,8 +79,9 @@ function matchesRoster(snapshot, agents) {
     && agents.every(agent => snapshot.players.some(player => hash(player.key) === agent));
 }
 
-export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false}) {
-  const [host, guestA, guestB, firefox] = browsers;
+export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false, voice = null}) {
+  const [, guestA, guestB] = browsers;
+  let host = browsers[0], firefox = browsers[3];
   const seatCount = fourPlayer ? 4 : 3;
   const fixtureNames = fourPlayer ? [names[0], names[1], 'Map Chrome B', names[2]] : names;
   await step('FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
@@ -127,6 +128,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     }
     await Promise.all(memberIndexes.map(i => waitRoster(browsers[i], lobby, memberIndexes)));
     await step(prefix + '_LOBBY_CHAT', () => checkChat(memberIndexes.map(i => browsers[i]), until, prefix));
+    await voice?.lobby(prefix, memberIndexes);
     const commit = await step(prefix + '_START_ROUND_BUTTON_AND_NATIVE_COMMIT', async () => {
       const action = await uiAction(browsers[0], 'start-round', 'start');
       assert.notEqual(action, lobby);
@@ -224,6 +226,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
         return {meeting: hash(snapshot.active_meeting.meeting), result: snapshot.result, roster: view.seats.map(seat => hash(seat.agent))};
       })));
     });
+    await voice?.results(prefix, memberIndexes);
     return {commit, root, final};
   }
 
@@ -269,6 +272,9 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     await denied(guestA, 'join_browser_lobby', {code: first.code, display_name: 'Guest'}, /game full/i);
   });
   const old = await play('GAME_1', first.lobby, [0, 2, 3]);
+  // The voice acceptance restarts both profiles during the first lobby.
+  host = browsers[0];
+  firefox = browsers[3];
 
   await step('COMPLETED_LOBBY_REJECTS_NEW_MEMBERS_AND_TASKS', async () => {
     await until(async () => (await state(firefox, first.lobby)).phase === 'ended');

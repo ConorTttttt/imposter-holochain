@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -14,10 +15,12 @@ import secrets
 from shutil import copyfile, which
 import signal
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import wave
 from unittest.mock import patch
 from zipfile import BadZipFile, ZipFile
 
@@ -126,10 +129,9 @@ def native(operation, release, state):
         native_command(operation, release, TEST_NETWORK, state)
 
 
-def launch(command, config, scratch, report):
+def launch(command, config, scratch, report, env=None):
     config_path = scratch / "browser-input.json"
     config_path.write_text(json.dumps(config))
-    env = None
     if config["mode"] == "operator":
         env = {key: value for key, value in os.environ.items() if not key.startswith("H2HC_LINKER_")}
     result = subprocess.run(["node", str(HERE / "mixed-browser.mjs"), command,
@@ -210,8 +212,36 @@ def fixture(args, scratch):
         "chromiumExtension": str(args.hwc / "packages/extension/dist-chrome"),
         "firefoxExtension": str(args.firefox / "packages/extension/dist-firefox"),
     }
-    with service([str(args.caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
-                 front_port, scratch, caddy_env):
+    if args.suite in ("voice", "voice-four"):
+        tone = scratch / "synthetic.wav"
+        with wave.open(str(tone), "wb") as samples:
+            samples.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            cycle = b"".join(struct.pack("<h", round(10000 * math.sin(2 * math.pi * n / 100)))
+                             for n in range(100))
+            samples.writeframes(cycle * 480)
+        config["voiceFixture"] = str(tone)
+    with ExitStack() as services:
+        voice_env = None
+        if config.get("voiceFixture"):
+            port = free_port()
+            turn = scratch / "turn.conf"
+            secret = secrets.token_hex(32)
+            turn.write_text("\n".join((
+                "listening-ip=127.0.0.1", f"listening-port={port}", "relay-ip=127.0.0.1",
+                "realm=imposter-voice-fixture", "use-auth-secret", f"static-auth-secret={secret}",
+                "no-tls", "no-dtls", "no-cli", "allow-loopback-peers", "no-multicast-peers",
+                "min-port=49600", "max-port=49900", "log-file=stdout",
+                f"pidfile={scratch / 'turn.pid'}",
+            )))
+            turn.chmod(0o600)
+            services.enter_context(service(["turnserver", "-c", str(turn)], port, scratch, os.environ))
+            voice_env = {
+                "IMPOSTER_VOICE_TURN": f"turn:127.0.0.1:{port}?transport=udp,turn:127.0.0.1:{port}?transport=tcp",
+                "IMPOSTER_VOICE_TURN_SECRET": secret,
+                "IMPOSTER_VOICE_ICE_POLICY": "relay" if args.suite == "voice-four" else "all",
+            }
+        services.enter_context(service([str(args.caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
+                                       front_port, scratch, caddy_env))
         launch("bootstrap", config, scratch, args.report)
         host = host_file.read_text().strip()
         seed = "g1." + host + "." + secrets.token_hex(16)
@@ -242,7 +272,8 @@ def fixture(args, scratch):
                     "log": str(scratch / "movement.local.log"),
                 }
                 try:
-                    launch("round", config_with_release(config, manifest), scratch, args.report)
+                    launch("round", config_with_release(config, manifest), scratch, args.report,
+                           {**os.environ, **voice_env} if voice_env else None)
                 finally:
                     relay_log = Path(config["fixtureRelay"]["log"])
                     counts = {}
@@ -450,7 +481,7 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
-    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player"], default="unified")
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "voice", "voice-four"], default="unified")
     cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)

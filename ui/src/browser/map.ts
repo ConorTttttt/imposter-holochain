@@ -6,6 +6,7 @@ import {
   type Airlock,
 } from "../game/world.js";
 import { BrowserMovement, type SignMovement } from "./movement.js";
+import type { VoiceMapSample } from "./voice-policy.js";
 import type { Point } from "./movement-wire.js";
 import { browserAssignments, mountBrowserTasks } from "./tasks.js";
 import type { CallMeeting } from "./meetings.js";
@@ -57,7 +58,7 @@ type MapUpdate = {
 
 const MOVEMENT_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowleft", "arrowdown", "arrowright"]);
 
-export function mountBrowserMap() {
+export function mountBrowserMap(onVoiceSample?: (sample: VoiceMapSample) => void) {
   const panel = document.querySelector<HTMLElement>("#gameplay-map")!;
   const canvas = panel.querySelector("canvas")!;
   canvas.width = VIEW_W;
@@ -76,6 +77,8 @@ export function mountBrowserMap() {
   let self: Point = spawnFor(null);
   let identity: string | null = null;
   let scope: string | null = null;
+  let voiceLobby = "";
+  let lastVoiceSample = 0;
   let movement: BrowserMovement | null = null;
   let players: (Omit<Player, "key"> & { agent: string })[] = [];
   let assigned: number[] = [];
@@ -163,6 +166,16 @@ export function mountBrowserMap() {
     report.hidden = !bodies.length;
     report.disabled = !reportTarget || meetingPending || tasks.active || !!snapshot?.expired_crisis;
     movement?.tick(now, self, peers);
+    if (onVoiceSample && now - lastVoiceSample >= 100) {
+      lastVoiceSample = now;
+      onVoiceSample({
+        lobby: voiceLobby, lightsOut,
+        players: players.map(({ agent }) => ({
+          agent, position: agent === identity ? self : movement?.position(agent, now) ?? null, inVent: false,
+        })),
+        occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y, walls),
+      });
+    }
     const dots: CanvasView["dots"] = [];
     const rows = [];
     for (const player of players) {
@@ -226,6 +239,7 @@ export function mountBrowserMap() {
         airlock = { phase: "idle" };
         movement = sign ? new BrowserMovement(dna, lobby, agent, sign) : null;
       }
+      voiceLobby = lobby;
       identity = agent;
       state = latest;
       verifiedRole = role;
