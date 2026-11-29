@@ -1,9 +1,9 @@
 diff --git a/dnas/game/zomes/coordinator/game/src/browser_death.rs b/dnas/game/zomes/coordinator/game/src/browser_death.rs
 new file mode 100644
-index 0000000..dd9a6d5
+index 0000000..0f8c588
 --- /dev/null
 +++ b/dnas/game/zomes/coordinator/game/src/browser_death.rs
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,399 @@
 +//! Native browser death authorization and projection.
 +use super::*;
 +
@@ -132,6 +132,7 @@ index 0000000..dd9a6d5
 +    seat: u16,
 +    payload: BrowserKillPayload,
 +    receipt: [u8; 32],
++    expires_at_ms: Option<i64>,
 +}
 +
 +fn execute_kill(input: KillExecution, now: i64) -> ExternResult<ActionHash> {
@@ -222,6 +223,11 @@ index 0000000..dd9a6d5
 +        return Err(denied("invalid body position"));
 +    }
 +    let lobby_action = death.lobby.clone();
++    if let Some(expiry) = input.expires_at_ms {
++        if now_ms()? >= expiry {
++            return Err(denied("intent expired before native write"));
++        }
++    }
 +    let action = create_entry(EntryTypes::BrowserDeath(death))?;
 +    index_round_entry(&lobby, &lobby_action, &action)?;
 +    Ok(action)
@@ -261,6 +267,7 @@ index 0000000..dd9a6d5
 +            seat: input.seat,
 +            payload: input.payload,
 +            receipt: receipt.finalize().into(),
++            expires_at_ms: Some(input.expires_at_ms),
 +        },
 +        now,
 +    )
@@ -276,6 +283,7 @@ index 0000000..dd9a6d5
 +            seat: input.seat,
 +            payload: input.payload,
 +            receipt: Sha256::digest(nonce.as_ref()).into(),
++            expires_at_ms: None,
 +        },
 +        now_ms()?,
 +    )

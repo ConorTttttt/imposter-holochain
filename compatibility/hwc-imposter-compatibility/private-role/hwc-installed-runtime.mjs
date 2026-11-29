@@ -372,6 +372,13 @@ export function createInstalledHwcRoleRuntime({
       await store.reserve({dna:cell.dna,recipient:cell.agent,sender:packet.sender,
         commit:packet.commit,messageId:packet.messageId,
         recoverSignature:kill?packet.signature:undefined});
+      const [selected,currentKey]=await Promise.all([
+        store.getSelectedBrowserLobby(cell.dna,cell.agent),
+        store.getCell(cell.dna,cell.agent),
+      ]);
+      if(!eq(selected,input.round.lobby)||currentKey?.epoch!==packet.keyEpoch||
+         !eq(currentKey?.keyId,packet.keyId)||packet.expiresAt<=Date.now())
+        throw Error('gameplay round, key or freshness changed before execution');
       const result=await gameplayNative(held,kill?'apply_browser_kill':'apply_browser_sabotage',input);
       return kill?{killApplied:true,death:result}:{sabotageApplied:true};
     });
