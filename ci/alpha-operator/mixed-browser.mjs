@@ -507,13 +507,14 @@ async function main(config, command) {
     });
   }
   if (command === 'round') {
-    const accept = config.acceptanceSuite === 'kills'
+    const accept = ['kills', 'map'].includes(config.acceptanceSuite)
       ? (await import('../sabotage/mixed-browser-kills.mjs')).acceptBrowserKills
       : config.sabotageFixture
       ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
       : acceptRepeatableBrowserLobbies;
     await accept({
       agents, browsers, dna: config.dna, step, until,
+      mapOnly: config.acceptanceSuite === 'map',
       fourPlayer: config.acceptanceSuite === 'four-player',
       interruptRelay: fixture ? async observeOutage => {
         await stopFixtureRelay();
@@ -548,7 +549,7 @@ async function main(config, command) {
     });
   }
   report.status = command === 'round'
-    ? {kills: 'KILL_ROUNDS_VERIFIED', sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
+    ? {map: 'MEDBAY_ROUND_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED', sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
       unified: 'REPEATABLE_ROUNDS_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();

@@ -23,7 +23,7 @@ def main():
     if not any('case "role_delivery_v1": {' in body for body in changes.values()):
         raise RuntimeError("restricted HWC socket dispatch not found")
     background = "packages/extension/src/background/index.ts"
-    branch = '''    if (zome_name === "game" && ["request_browser_sabotage", "repair_browser_sabotage", "request_browser_kill"].includes(fn_name)) {
+    branch = '''    if (zome_name === "game" && ["request_browser_sabotage", "repair_browser_sabotage", "request_browser_kill", "request_browser_medbay"].includes(fn_name)) {
       if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
           !sender.url || new URL(sender.url).origin !== origin || context.domain !== origin ||
           !(await permissionManager.checkPermission(origin))?.granted)
@@ -51,9 +51,9 @@ def main():
                             'else if(pending.operation==="role_delivery_v1") this.restrictedRoleAcks.deliveries++;')
         if path == background:
             body = replace_once(body, '      "host_role_opening",\n',
-                                '      "host_role_opening",\n      "apply_browser_sabotage",\n      "start_local_browser_sabotage",\n      "apply_browser_kill",\n      "start_local_browser_kill",\n', path)
+                                '      "host_role_opening",\n      "apply_browser_sabotage",\n      "start_local_browser_sabotage",\n      "apply_browser_kill",\n      "start_local_browser_kill",\n      "scan_browser_medbay",\n', path)
             needle = '"publish_signed_recipient_key_attestation","lookup_recipient_key","commit_roles_only"'
-            body = replace_once(body, needle, needle + ',\n        "apply_browser_sabotage","start_local_browser_sabotage","repair_browser_sabotage","apply_browser_kill","start_local_browser_kill"', path)
+            body = replace_once(body, needle, needle + ',\n        "apply_browser_sabotage","start_local_browser_sabotage","repair_browser_sabotage","apply_browser_kill","start_local_browser_kill","scan_browser_medbay"', path)
             needle = '    // Build cell_id from context\n    logZome.trace'
             body = replace_once(body, needle, branch + needle, path)
         (root / path).write_text(body, encoding="utf-8")

@@ -450,7 +450,7 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
-    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills"], default="unified")
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills", "map"], default="unified")
     cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
