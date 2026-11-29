@@ -1,4 +1,5 @@
 import { scanGame, startMiniGame, type MiniGame } from "../game/minigames.js";
+import { mapPointVisible } from "./map-view.js";
 import { dist, lineOfSight, TASKS, USE_RADIUS, type TaskDef, type Wall } from "../game/world.js";
 import type { Point } from "./movement-wire.js";
 
@@ -28,13 +29,13 @@ export function browserAssignments(published: { id: number }[], target: number, 
   return TASKS.filter((task) => ids.has(task.id));
 }
 
-export function nearbyTask(point: Point, tasks: TaskDef[], done: ReadonlySet<number>, walls: Wall[]) {
+export function nearbyTask(point: Point, tasks: TaskDef[], done: ReadonlySet<number>, walls: Wall[], vision: number | null = null) {
   let nearest: TaskDef | undefined;
   let distance = USE_RADIUS;
   for (const task of tasks) {
     if (done.has(task.id)) continue;
     const candidate = dist(point.x, point.y, task.x, task.y);
-    if (candidate < distance && lineOfSight(point.x, point.y, task.x, task.y, walls)) {
+    if (candidate < distance && lineOfSight(point.x, point.y, task.x, task.y, walls) && mapPointVisible(point, task, vision, walls)) {
       nearest = task;
       distance = candidate;
     }
@@ -133,11 +134,11 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
       }
       state = next;
     },
-    tick(self: Point, walls: Wall[], now: number) {
+    tick(self: Point, walls: Wall[], now: number, vision: number | null, inVent: boolean) {
       const assigned = state?.role != null && !state.disrupted ? state.assigned : [];
       for (const id of state?.done ?? []) pending.delete(id);
       done = new Set([...(state?.done ?? []), ...pending]);
-      nearby = assigned.length ? nearbyTask(self, assigned, done, walls) : undefined;
+      nearby = assigned.length && !inVent ? nearbyTask(self, assigned, done, walls, vision) : undefined;
       use.disabled = !nearby || sending;
       const label = nearby ? "Use " + nearby.name + " (E)" : "Use console (E)";
       if (use.textContent !== label) use.textContent = label;

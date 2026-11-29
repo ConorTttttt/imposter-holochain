@@ -65,6 +65,7 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
 <canvas tabindex="0" aria-label="Ship map. Use WASD or the arrow keys to move."></canvas>
 <p>Focus the map, then use WASD or the arrow keys to move. Press E to use a nearby console.</p>
 <div class="actions">
+  <button id="use-vent" type="button" class="secondary" hidden disabled>Enter maintenance (F)</button>
   <button id="use-console" type="button" disabled>Use console (E)</button>
   <button id="use-repair" type="button" hidden disabled>Hold to repair (E)</button>
   <button id="open-sabotage" type="button" class="secondary" hidden disabled>Sabotage (Shift+S)</button>
@@ -72,6 +73,7 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
   <button id="kill-player" type="button" hidden disabled>Kill (Q)</button>
   <button id="report-body" class="secondary" type="button" hidden disabled>Report body</button>
 </div>
+<div class="actions" id="vent-links" aria-label="Connected maintenance hatches"></div>
 <p id="kill-status" role="status"></p>
 <p id="map-meeting-status" role="status"></p>
 <p id="console-status" role="status"></p>
@@ -91,7 +93,7 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
   <form method="dialog"><button type="submit" class="secondary">Close</button></form></div>
   <div class="console-body"></div>
 </dialog>
-<ol id="movement-players" aria-label="Player movement connections"></ol>
+<ol id="movement-players" aria-label="Visible players"></ol>
 </section>
 <section id="browser-meeting" class="panel" aria-label="Meeting" hidden>
   <h2></h2>
@@ -218,7 +220,7 @@ function updateGameplay(ready) {
       },
     };
   }
-  browserMap.update({authenticated: Boolean(current), state: paused ? null : state,
+  browserMap.update({authenticated: Boolean(current), state, paused,
     dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill,
     submit: async id => {
       if (!state.tasks.some(t => t.id === id) || await call(hwc, 'get_browser_lobby_role', action) !== 0) throw Error('Crew task unavailable.');
