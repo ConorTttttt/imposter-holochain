@@ -88,7 +88,11 @@ export function browserVoiceAcceptance({browsers, step, until, interruptRelay, r
         await Promise.all(players.map(browser => enabled(browser, until)));
         report[prefix] = await measure(players);
         if (prefix === 'FOUR_PLAYER') {
-          assert(report[prefix].browsers.every(browser => browser.candidateTypes.every(([local]) => local === 'relay')));
+          assert(report[prefix].browsers.every(browser => browser.candidateTypes.every(([local, remote]) =>
+            local === 'relay' && remote === 'relay')));
+        } else {
+          assert(report[prefix].browsers.every(browser => browser.candidateTypes.every(([local, remote]) =>
+            local && remote && local !== 'relay' && remote !== 'relay')));
         }
       });
       if (prefix !== 'GAME_1') return;

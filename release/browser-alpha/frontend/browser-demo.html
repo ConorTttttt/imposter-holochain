@@ -254,7 +254,7 @@ function updateGameplay(ready) {
     };
   }
   browserVoice.update(current && sign ? {identity, dna: deployment.dna_hash, lobby: current, phase: state.phase, sign, role,
-    roleCommit: nativeSabotage?.role_commit ? hash(nativeSabotage.role_commit) : null,
+    roleCommit: sabotage?.snapshot.role_commit ?? null,
     crewVision: state.settings?.crew_vision ?? 0, impostorVision: state.settings?.impostor_vision ?? 0,
     players: state.players.map(p => ({agent:hash(p.key),name:p.name,dead:p.dead}))} : null);
   browserMap.update({authenticated: Boolean(current), state, paused,

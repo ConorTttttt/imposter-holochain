@@ -177,6 +177,8 @@ def browser_fixture_tls(scratch, firefox, log):
 def fixture(args, scratch):
     log = scratch / "fixture.log"
     profiles = [scratch / name for name in ("host", "chromium-guest-a", "chromium-guest-b", "firefox-guest")]
+    if args.suite == "combined":
+        profiles.append(scratch / "chromium-replacement")
     for profile in profiles:
         profile.mkdir(mode=0o700)
     cert, key, authority, spki = browser_fixture_tls(scratch, profiles[3], log)
@@ -205,15 +207,15 @@ def fixture(args, scratch):
     config = {
         "mode": "fixture", "frontend": front, "gateway": gateway, "fixtureSpki": spki,
         "acceptanceSuite": args.suite,
-        "sabotageFixture": args.suite in ("sabotage", "kills"),
-        "killFixture": args.suite == "kills",
+        "sabotageFixture": args.suite in ("sabotage", "kills", "map", "combined"),
+        "killFixture": args.suite in ("kills", "map", "combined"),
         "fixtureSecret": str(paths["admin_secret_file"]), "hostFile": str(host_file),
         "fixtureAdmissionDb": str(paths["gateway_session_db"]),
         "profiles": list(map(str, profiles)), "hwc": str(args.hwc),
         "chromiumExtension": str(args.hwc / "packages/extension/dist-chrome"),
         "firefoxExtension": str(args.firefox / "packages/extension/dist-firefox"),
     }
-    if args.suite in ("voice", "voice-four"):
+    if args.suite in ("voice", "voice-four", "combined"):
         tone = scratch / "synthetic.wav"
         with wave.open(str(tone), "wb") as samples:
             samples.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
@@ -223,7 +225,7 @@ def fixture(args, scratch):
         config["voiceFixture"] = str(tone)
     with ExitStack() as services:
         voice_env = None
-        if config.get("voiceFixture"):
+        if args.suite in ("voice-four", "combined"):
             port = free_port()
             turn = scratch / "turn.conf"
             secret = secrets.token_hex(32)
@@ -256,6 +258,9 @@ def fixture(args, scratch):
         archive = scratch / "chromium-runtime.zip"
         archive_extension(Path(config["chromiumExtension"]), archive)
         gate("EXACT_CHROMIUM_RELEASE_BUILD", digest(archive) == digest(release / EXTENSION))
+        gate("EXACT_FIREFOX_RELEASE_BUILD",
+             digest(release / "firefox-desktop-hwc.zip") ==
+             digest(args.firefox_package / "firefox-desktop-hwc.zip"))
         print("EXACT_FIXTURE_RELEASE_BUILD=PASS", flush=True)
         print("Fixture DNA", manifest["game"]["dna_hash"], flush=True)
         for item in ("backend/game.dna", GATEWAY, HAPP, "chromium-hwc.zip", "firefox-desktop-hwc.zip", "backend/movement-relay.mjs"):
@@ -283,6 +288,10 @@ def fixture(args, scratch):
                             if re.fullmatch(r"RELAY_[A-Z_]+", line):
                                 counts[line] = counts.get(line, 0) + 1
                     print("Relay stages", counts, flush=True)
+        evidence = json.loads(args.report.read_text())
+        evidence.update(acceptance_suite=args.suite, release_commit=manifest["release_commit"],
+                        manifest_sha256=digest(release / "release-manifest.json"))
+        args.report.write_text(json.dumps(evidence, indent=2) + "\n")
         if args.candidate:
             from shutil import copytree
             copytree(release, args.candidate)
@@ -481,8 +490,9 @@ def main():
     for field in ("game", "hwc", "firefox", "gateway", "caddy", "report"):
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
+    cloud.add_argument("--firefox-package", type=Path, required=True)
     cloud.add_argument("--candidate", type=Path)
-    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills", "map", "voice", "voice-four"], default="unified")
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills", "map", "voice", "voice-four", "combined"], default="unified")
     cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
@@ -499,7 +509,7 @@ def main():
     if args.mode == "operator":
         run_operator(args)
         return
-    if args.suite in ("sabotage", "kills") and not args.candidate_gateway_pins:
+    if args.suite in ("sabotage", "kills", "map", "combined") and not args.candidate_gateway_pins:
         parser.error("The sabotage suite requires the packaged candidate gateway")
     if args.report.exists():
         raise SystemExit("Use a new evidence path")

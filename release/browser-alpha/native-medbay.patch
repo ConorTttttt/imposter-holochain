@@ -1,5 +1,5 @@
 diff --git a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
-index 37407c9..e9eaac2 100644
+index 232b57c..5f41982 100644
 --- a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
 +++ b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
 @@ -277,6 +277,40 @@ pub struct BrowserConsole {
@@ -41,12 +41,17 @@ index 37407c9..e9eaac2 100644
 +
 +fn record_browser_console(input: BrowserConsole, scan: Option<BrowserMedbayScan>) -> ExternResult<Record> {
      let action = input.lobby;
-     let records = records_for_browser_lobby(browser_root(action.clone())?)?;
-     if records.iter().any(|r| app_entry::<GameResult>(r).is_some() || app_entry::<RolesReveal>(r).is_some()) {
-@@ -299,11 +333,32 @@ pub fn complete_browser_console(input: BrowserConsole) -> ExternResult<Record> {
+     let root = browser_root(action.clone())?;
+     let host = root.action().author().clone();
+@@ -301,8 +335,34 @@ pub fn complete_browser_console(input: BrowserConsole) -> ExternResult<Record> {
      }
      let task_list = list.action_address().clone();
      let local = query(ChainQueryFilter::new().include_entries(true))?;
++    if scan.is_some() && project_browser_sabotage(&action, &host, &records, now_ms()?)?
++        .is_some_and(|state| state.expired_crisis.is_some())
++    {
++        return Err(browser_error("the critical crisis has expired"));
++    }
 +    let browser_scan = if let Some(scan) = scan {
 +        if !valid_medbay_opening(&scan, commit, &roster, &player) {
 +            return Err(browser_error("invalid Medbay opening for the selected seat and round"));
@@ -73,12 +78,17 @@ index 37407c9..e9eaac2 100644
 +        .find(|r| app_entry::<TaskComplete>(r).is_some_and(|t| t.task_list == task_list && t.task_id == input.task_id && t.browser_scan == browser_scan)) {
          record.action_address().clone()
      } else {
+         if project_browser_sabotage(&action, &host, &records, now_ms()?)?
+@@ -310,7 +370,7 @@ pub fn complete_browser_console(input: BrowserConsole) -> ExternResult<Record> {
+         {
+             return Err(browser_error("the critical crisis has expired"));
+         }
 -        create_entry(EntryTypes::TaskComplete(TaskComplete { browser_commit: Some(commit.clone()), task_list, task_id: input.task_id }))?
 +        create_entry(EntryTypes::TaskComplete(TaskComplete { browser_commit: Some(commit.clone()), browser_scan, task_list, task_id: input.task_id }))?
      };
      ensure_index(action.into(), &completion)?;
      must_get_valid_record(completion)
-@@ -443,3 +498,44 @@ pub fn browser_resolve_meeting(input: BrowserBallot<ActionHash>) -> ExternResult
+@@ -450,3 +510,44 @@ pub fn browser_resolve_meeting(input: BrowserBallot<ActionHash>) -> ExternResult
      active_browser_meeting(input.lobby, &input.ballot, false)?;
      resolve_meeting_in(input.ballot)
  }
