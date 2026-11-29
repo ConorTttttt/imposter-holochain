@@ -2,7 +2,7 @@ name: Unified Chromium and Firefox gameplay
 
 on:
   push:
-    branches: [integration/browser-extended-gameplay, validation/browser-gameplay-gateway]
+    branches: [integration/browser-extended-gameplay, validation/browser-gameplay-gateway, followup/browser-kill-recovery]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player, kills]
+        suite: [unified, sabotage, four-player, kills, kill-restart]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -197,6 +197,7 @@ jobs:
             --gateway "$gateway/h2hc-linker" --candidate-gateway-pins "$gateway/pins.json" --suite "$ACCEPTANCE_SUITE" \
             --candidate "$RUNNER_TEMP/unified-release" --caddy "$RUNNER_TEMP/caddy" --report "$RUNNER_TEMP/mixed-browser-evidence.json"
       - uses: actions/upload-artifact@v4
+        if: matrix.suite != 'kill-restart'
         with:
           name: extended-browser-release-fixture-${{ matrix.suite }}
           path: ${{ runner.temp }}/unified-release/

@@ -2,10 +2,9 @@ import {createRequire} from 'node:module';
 import {realpathSync} from 'node:fs';
 import {join} from 'node:path';
 
-export async function launchChromium(config, profile) {
+export async function launchChromium(config, profile, extension = config.chromiumExtension) {
   const require = createRequire(join(config.hwc, 'package.json'));
   const {chromium} = require('playwright');
-  const extension = config.chromiumExtension;
   const args = [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`];
   if (config.mode === 'fixture') {
     // Only the public key of the disposable localhost fixture certificate.
@@ -15,6 +14,11 @@ export async function launchChromium(config, profile) {
     channel: 'chromium', headless: true, args,
   });
   const page = context.pages()[0] ?? await context.newPage();
+  const background = async () => {
+    const matches = worker => /^chrome-extension:\/\/[^/]+\/background\/index\.js$/.test(worker.url());
+    return context.serviceWorkers().find(matches) ??
+      context.waitForEvent('serviceworker', {predicate: matches, timeout: 15000});
+  };
   return {
     navigate: path => page.goto(config.frontend + path, {waitUntil: 'domcontentloaded'}),
     evaluate: (fn, arg) => page.evaluate(fn, arg),
@@ -27,6 +31,14 @@ export async function launchChromium(config, profile) {
       }
     },
     close: () => context.close(),
+    ...(config.mode === 'fixture' && extension === config.killRestartExtension ? {
+      async armKillRestart() {
+        await (await background()).evaluate(() => { globalThis.__imposterKillRestart = {armed: true}; });
+      },
+      async killRestartCheckpoint() {
+        return (await background()).evaluate(() => globalThis.__imposterKillRestart?.death ?? null);
+      },
+    } : {}),
   };
 }
 

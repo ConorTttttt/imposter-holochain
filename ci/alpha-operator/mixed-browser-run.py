@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
-from shutil import copyfile, which
+from shutil import copyfile, copytree, which
 import signal
 import ssl
 import subprocess
@@ -143,6 +143,23 @@ def config_with_release(config, manifest):
             "dna": game["dna_hash"]}
 
 
+def stage_kill_restart_extension(stock, destination):
+    """Instrument only the disposable fixture copy of the installed host extension."""
+    background = Path("background/index.js")
+    source = (stock / background).read_text()
+    write = (r'''(const (?P<result>\w+) = await gameplayNative\(held, (?P<kill>\w+) \? '''
+             r'''["']apply_browser_kill["'] : ["']apply_browser_sabotage["'], input\);)''')
+    checkpoint = r'''\1
+      if (\g<kill> && globalThis.__imposterKillRestart?.armed) {
+        globalThis.__imposterKillRestart = {death: Array.from(exactly(\g<result>, "action"))};
+        await new Promise(() => {});
+      }'''
+    instrumented, count = re.subn(write, checkpoint, source)
+    gate("EXACT_KILL_RESTART_CHECKPOINT", count == 1 and "__imposterKillRestart" not in source)
+    copytree(stock, destination)
+    (destination / background).write_text(instrumented)
+
+
 def browser_fixture_tls(scratch, firefox, log):
     authority = scratch / "local-ca.crt"
     authority_key = scratch / "local-ca.key"
@@ -203,14 +220,18 @@ def fixture(args, scratch):
     config = {
         "mode": "fixture", "frontend": front, "gateway": gateway, "fixtureSpki": spki,
         "acceptanceSuite": args.suite,
-        "sabotageFixture": args.suite in ("sabotage", "kills"),
-        "killFixture": args.suite == "kills",
+        "sabotageFixture": args.suite in ("sabotage", "kills", "kill-restart"),
+        "killFixture": args.suite in ("kills", "kill-restart"),
         "fixtureSecret": str(paths["admin_secret_file"]), "hostFile": str(host_file),
         "fixtureAdmissionDb": str(paths["gateway_session_db"]),
         "profiles": list(map(str, profiles)), "hwc": str(args.hwc),
         "chromiumExtension": str(args.hwc / "packages/extension/dist-chrome"),
         "firefoxExtension": str(args.firefox / "packages/extension/dist-firefox"),
     }
+    if args.suite == "kill-restart":
+        test_extension = scratch / "kill-restart-extension"
+        stage_kill_restart_extension(Path(config["chromiumExtension"]), test_extension)
+        config["killRestartExtension"] = str(test_extension)
     with service([str(args.caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
                  front_port, scratch, caddy_env):
         launch("bootstrap", config, scratch, args.report)
@@ -253,7 +274,6 @@ def fixture(args, scratch):
                                 counts[line] = counts.get(line, 0) + 1
                     print("Relay stages", counts, flush=True)
         if args.candidate:
-            from shutil import copytree
             copytree(release, args.candidate)
 
 
@@ -451,7 +471,7 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
-    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills"], default="unified")
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills", "kill-restart"], default="unified")
     cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
@@ -468,7 +488,7 @@ def main():
     if args.mode == "operator":
         run_operator(args)
         return
-    if args.suite in ("sabotage", "kills") and not args.candidate_gateway_pins:
+    if args.suite in ("sabotage", "kills", "kill-restart") and not args.candidate_gateway_pins:
         parser.error("The sabotage suite requires the packaged candidate gateway")
     if args.report.exists():
         raise SystemExit("Use a new evidence path")
