@@ -16,6 +16,7 @@ The candidate is a separate H2HC executable for authenticated browser gameplay f
 | Ubuntu executable SHA-256 | `529c7514401d82d2c67e288636f3ac656e28a18d447fe2c78c8f03b218177e5f` |
 | Candidate artifact | [`browser-gameplay-gateway-candidate`, artifact 15302990375](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940/artifacts/15302990375) |
 | Candidate archive SHA-256 | `de82b7217ce0ff48338ecb1935bce24a801c7f748bc5091fae300968faece362` |
+| Source archive SHA-256 | `baea55688c5d8f8e28d3efb2c9d9be34176bb0c6518855fbcb976fcd53c71999` |
 
 The checked-in [source diff](../ci/sabotage/gameplay-gateway.patch) applies directly to the authoritative commit. It includes the accepted security, revocation and role relay recipe at `293563649f7fd18a6bc2e0d1426c31132bf2b8c7` and the sabotage overlay, with explicit kill routing, per-identity gameplay rate limits, and focused tests. The original `prepare-gateway.sh` and `apply-gateway.py` reproduce the historical fixture source. The release candidate build uses the static source diff and verifies the resulting Git tree. Upstream is read-only for the current account. The patch and source archive provide the exact source for an upstream proposal by someone with a writable fork.
 
@@ -36,7 +37,9 @@ RUSTUP_TOOLCHAIN=1.96.1 bash ci/sabotage/build-gameplay-gateway.sh \
 
 The script stages the source patch in the disposable checkout, verifies the tree and lockfile, clears prior build outputs, runs locked gateway tests, then emits `h2hc-linker-linux-x86_64`, `SHA256SUMS`, `h2hc-linker-source.tar.gz` and `build-info.txt`. Use the artifact ID and run commit together with the executable checksum. GitHub's archive digest verifies a different byte stream from the executable digest.
 
-Independent Ubuntu jobs in runs `46242311940` and `46242116603` reported the same executable hash. Two clean Debian 13 builds also matched byte for byte, including the source archive. Their executable SHA-256 was `9416c0b416661d2891df5d4ae4a4c65af286b195e263fe07c5985e043adc4229` with GCC `14.2.0-19`, GNU binutils `2.44-3`, libclang `19.1.7-3+b1` and glibc `2.41-12+deb13u4`. The Ubuntu artifact is the candidate for the Ubuntu fixture. [Sabotage run](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940) · [Combined build](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242116603/job/141281043435)
+Independent Ubuntu jobs in runs `46242311940` and `46242116603` produced the same executable hash. The published artifact was independently downloaded and checked against both the archive and executable digests. Its Ubuntu 24.04 runner image was `20261122.23.1`, with GCC `13.3.0-6ubuntu2~24.04.1`, GNU binutils `2.42-4ubuntu2.10`, libclang `1:18.1.3-1ubuntu1`, glibc development files `2.39-0ubuntu8.12`, pkg-config `1.8.1-2build1` and Git `2.56.1`.
+
+Two clean Debian 13 builds also matched byte for byte. Their executable SHA-256 was `9416c0b416661d2891df5d4ae4a4c65af286b195e263fe07c5985e043adc4229` with GCC `14.2.0-19`, GNU binutils `2.44-3`, libclang `19.1.7-3+b1` and glibc `2.41-12+deb13u4`. Their source archive matched the Ubuntu archive. [Sabotage run](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940) · [Combined build](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242116603/job/141281043435)
 
 ## Admission and compatibility
 
@@ -54,8 +57,8 @@ Both gameplay routes require the recipient's `game_role_deliver` capability, wit
 
 | Run | Result |
 | --- | --- |
-| Gateway tests | 199 passed. Checks include authenticated registration, capability routing, same-operation signature verification, operation substitution, identity rate limits, revocation and socket replacement. |
-| HWC and native regressions | 46 role, wire and storage tests and 36 native tests passed on the sabotage candidate. The combined development checkout passed 47 HWC tests, including the kill recovery fixture. |
+| Gateway tests | 199 library and 10 integration tests passed locally. Hosted builds ran the 199 library tests. Checks include authentication, capability routing, same-operation signatures, operation substitution, rate limits, revocation and socket replacement. |
+| HWC and native regressions | 46 role, wire and storage tests and 36 native tests passed on the sabotage candidate. The combined development checkout passed 47 HWC tests, including kill recovery, and 37 native tests. Both combined zomes passed the WASM target check. The combined UI passed 69 tests and TypeScript checking. |
 | Hardened sabotage `89df73baa3043942277a30cc8a4aa6f89f69331b` | Hosted mixed-browser acceptance passed with the executable above, including all physical console repairs and the separate installed-extension denial assertions. [Run 46242311940](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940) |
 | Extended baseline `9afe05959cf4a735e5da7c64e0337da4bc422405` | Unified, sabotage and four-player suites passed on Agent 1's integrated revision with its sabotage gateway. [Run 46241487714](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46241487714) |
 | First combined hardening run `20423353f30cd6733fa23353042596b29e09d2ac` | Gateway, native checks and installed HWC authentication passed. Browser startup timed out after authentication because the merge had omitted the kill controls required by the map. A follow-up validation revision restores them and incorporates Agent 2's host-serialized reports. [Run 46242116603](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242116603) |
