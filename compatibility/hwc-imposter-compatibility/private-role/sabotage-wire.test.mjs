@@ -64,7 +64,7 @@ test('sabotage frames reject wrong scope, identity, signature, recipient key and
 
 test('kill uses the same confidential framing with a distinct signed victim and operation', async () => {
   const {input, opts, packet: sabotage} = await fixture();
-  const action = {victim_seat: 2, x: -120, y: 421};
+  const action = {victim_seat: 2, x: 120, y: 421};
   const packet = await makeKillRequest({...input, action});
   const frame = toRoleFrame(packet);
   assert.equal(frame.type, 'kill_request_v1');
@@ -82,4 +82,5 @@ test('kill uses the same confidential framing with a distinct signed victim and 
   await assert.rejects(openKillRequest(packet, {...opts, now: packet.expiresAt}), /timestamp/);
   await assert.rejects(openKillRequest(await makeKillRequest({...input, action: {...action, victim_seat: 1}}), opts), /victim/);
   await assert.rejects(makeKillRequest({...input, action: {...action, y: NaN}}), /position/);
+  await assert.rejects(makeKillRequest({...input, action: {...action, x: 2401}}), /position/);
 });

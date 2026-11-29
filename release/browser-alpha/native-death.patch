@@ -687,10 +687,10 @@ index 220447d..0682c4d 100644
          }).collect::<ExternResult<Vec<_>>>()?
      };
 diff --git a/dnas/game/zomes/integrity/game_integrity/src/lib.rs b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
-index c531950..95620ec 100644
+index c531950..60c4f61 100644
 --- a/dnas/game/zomes/integrity/game_integrity/src/lib.rs
 +++ b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
-@@ -130,11 +130,44 @@ pub struct Meeting {
+@@ -130,11 +130,45 @@ pub struct Meeting {
      pub trigger: MeetingTrigger,
      /// The reported body — required when `trigger` is `BodyReport`.
      pub body: Option<AgentPubKey>,
@@ -718,7 +718,8 @@ index c531950..95620ec 100644
 +
 +impl BrowserDeath {
 +    pub fn valid_position(&self) -> bool {
-+        (-100_000..=100_000).contains(&self.x) && (-100_000..=100_000).contains(&self.y)
++        // Ship dimensions in ui/src/game/world.ts.
++        (0..=2400).contains(&self.x) && (0..=2260).contains(&self.y)
 +    }
 +}
 +
@@ -735,7 +736,7 @@ index c531950..95620ec 100644
  /// A hidden vote: `commitment = imposter_core::vote_commitment(choice, salt)`.
  #[hdk_entry_helper]
  #[derive(Clone)]
-@@ -452,6 +485,8 @@ pub enum EntryTypes {
+@@ -452,6 +486,8 @@ pub enum EntryTypes {
      SealedRoles(SealedRoles),
      RoomPointer(RoomPointer),
      RecipientKeyAttestation(RecipientKeyAttestation),
@@ -744,7 +745,7 @@ index c531950..95620ec 100644
  }
  
  #[hdk_link_types]
-@@ -472,7 +507,8 @@ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
+@@ -472,7 +508,8 @@ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
      match op.flattened::<EntryTypes, LinkTypes>()? {
          FlatOp::CreateEntry(OpEntry::CreateEntry { app_entry, action })
          | FlatOp::CreateRecord(OpRecord::CreateEntry {
@@ -754,7 +755,7 @@ index c531950..95620ec 100644
              action,
          }) => {
              validate_entry(app_entry, action)
-@@ -615,6 +651,10 @@ fn validate_browser_lobby_link(action: &TypedAction<CreateLinkData>) -> ExternRe
+@@ -615,6 +652,10 @@ fn validate_browser_lobby_link(action: &TypedAction<CreateLinkData>) -> ExternRe
          get_role_commit(&r.role_commit)?.0.lobby
      } else if let Some(r) = entry.to_app_option::<GameResult>().ok().flatten() {
          r.lobby
@@ -765,7 +766,7 @@ index c531950..95620ec 100644
      } else if let Some(m) = entry.to_app_option::<Meeting>().ok().flatten() {
          m.lobby
      } else if let Some(v) = entry.to_app_option::<VoteCommit>().ok().flatten() {
-@@ -787,19 +827,84 @@ fn validate_entry(
+@@ -787,19 +828,84 @@ fn validate_entry(
              valid()
          }
  
@@ -852,7 +853,7 @@ index c531950..95620ec 100644
                      return invalid("a tie-breaker must follow a tied vote");
                  }
              }
-@@ -973,6 +1078,23 @@ fn validate_game_result(gr: GameResult, action: &TypedAction<CreateData>) -> Ext
+@@ -973,6 +1079,23 @@ fn validate_game_result(gr: GameResult, action: &TypedAction<CreateData>) -> Ext
              if browser { return invalid("browser result evidence must be a task completion"); }
              continue;
          };

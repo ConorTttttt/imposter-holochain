@@ -117,8 +117,8 @@ const kill = {
      throw Error('invalid victim seat');
    const command=new Uint8Array(10), view=new DataView(command.buffer);
    view.setUint16(0,payload.victim_seat);
-   for(const [key,offset] of [['x',2],['y',6]]){
-     if(!Number.isInteger(payload[key])||Math.abs(payload[key])>100000)
+   for(const [key,offset,maximum] of [['x',2,2400],['y',6,2260]]){
+     if(!Number.isInteger(payload[key])||payload[key]<0||payload[key]>maximum)
        throw Error('invalid body position');
      view.setInt32(offset,payload[key]);
    }
