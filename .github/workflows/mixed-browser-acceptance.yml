@@ -194,18 +194,28 @@ jobs:
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
+          driver=
+          pulse=
+          trap 'if [[ -n "$driver" ]]; then kill "$driver" 2>/dev/null || true; fi; if [[ -n "$pulse" ]]; then kill "$pulse" 2>/dev/null || true; fi' EXIT
           if [[ "$ACCEPTANCE_SUITE" == voice || "$ACCEPTANCE_SUITE" == voice-four ]]; then
             export PULSE_RUNTIME_PATH="$RUNNER_TEMP/imposter-voice-pulse"
             mkdir -m 700 "$PULSE_RUNTIME_PATH"
+            # This private socket is shared only by the disposable fixture profiles.
+            pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no -n \
+              -L "module-native-protocol-unix socket=$PULSE_RUNTIME_PATH/native auth-anonymous=true" \
+              -L "module-null-sink sink_name=imposter_voice_fixture" >"$RUNNER_TEMP/voice-pulse.local.log" 2>&1 &
+            pulse=$!
             export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
-            pulseaudio --start --exit-idle-time=-1 --log-target=file:"$RUNNER_TEMP/voice-pulse.local.log"
-            pactl load-module module-null-sink sink_name=imposter_voice_fixture >/dev/null
+            for attempt in {1..20}; do
+              if pactl info >/dev/null 2>&1; then break; fi
+              kill -0 "$pulse"
+              sleep 0.25
+            done
             pactl set-default-sink imposter_voice_fixture
           fi
-          # GeckoDriver spawns Firefox. Start it after configuring the fixture's audio environment.
+          # GeckoDriver spawns Firefox with the fixture's audio environment.
           "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 >"$RUNNER_TEMP/geckodriver.local.log" 2>&1 &
           driver=$!
-          trap 'kill "$driver" 2>/dev/null || true; if [[ -n "${PULSE_RUNTIME_PATH:-}" ]]; then pulseaudio --kill || true; fi' EXIT
           curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
           gateway="$RUNNER_TEMP/candidate-gateway"
           python3 ci/alpha-operator/mixed-browser-run.py fixture --game game --hwc hwc --firefox firefox \
