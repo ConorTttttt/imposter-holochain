@@ -62,6 +62,8 @@ export async function launchFirefox(config, profile) {
           'media.navigator.streams.fake': true,
           'media.navigator.permission.disabled': true,
           'media.peerconnection.ice.obfuscate_host_addresses': false,
+          'media.peerconnection.ice.loopback': true,
+          'media.cubeb.backend': 'pulse',
         } : {}),
       },
     },

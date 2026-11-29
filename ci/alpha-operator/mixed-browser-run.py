@@ -129,10 +129,9 @@ def native(operation, release, state):
         native_command(operation, release, TEST_NETWORK, state)
 
 
-def launch(command, config, scratch, report):
+def launch(command, config, scratch, report, env=None):
     config_path = scratch / "browser-input.json"
     config_path.write_text(json.dumps(config))
-    env = None
     if config["mode"] == "operator":
         env = {key: value for key, value in os.environ.items() if not key.startswith("H2HC_LINKER_")}
     result = subprocess.run(["node", str(HERE / "mixed-browser.mjs"), command,
@@ -223,6 +222,7 @@ def fixture(args, scratch):
             samples.writeframes(cycle * 480)
         config["voiceFixture"] = str(tone)
     with ExitStack() as services:
+        voice_env = None
         if config.get("voiceFixture"):
             port = free_port()
             turn = scratch / "turn.conf"
@@ -236,11 +236,11 @@ def fixture(args, scratch):
             )))
             turn.chmod(0o600)
             services.enter_context(service(["turnserver", "-c", str(turn)], port, scratch, os.environ))
-            services.enter_context(patch.dict(os.environ, {
-                "IMPOSTER_VOICE_TURN": f"turn:127.0.0.1:{port}?transport=tcp",
+            voice_env = {
+                "IMPOSTER_VOICE_TURN": f"turn:127.0.0.1:{port}?transport=udp,turn:127.0.0.1:{port}?transport=tcp",
                 "IMPOSTER_VOICE_TURN_SECRET": secret,
                 "IMPOSTER_VOICE_ICE_POLICY": "relay" if args.suite == "voice-four" else "all",
-            }))
+            }
         services.enter_context(service([str(args.caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
                                        front_port, scratch, caddy_env))
         launch("bootstrap", config, scratch, args.report)
@@ -273,7 +273,8 @@ def fixture(args, scratch):
                     "log": str(scratch / "movement.local.log"),
                 }
                 try:
-                    launch("round", config_with_release(config, manifest), scratch, args.report)
+                    launch("round", config_with_release(config, manifest), scratch, args.report,
+                           {**os.environ, **voice_env} if voice_env else None)
                 finally:
                     relay_log = Path(config["fixtureRelay"]["log"])
                     counts = {}
