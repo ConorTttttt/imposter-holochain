@@ -367,10 +367,14 @@ export function createInstalledHwcRoleRuntime({
       const key=await store.getCell(cell.dna,cell.agent);
       if(key?.privateKey?.extractable!==false)throw Error('local sabotage key unavailable');
       const input=await openSabotageRequest(packet,{cellKey:key,game});
-      await store.reserve({dna:cell.dna,recipient:cell.agent,sender:packet.sender,
-        commit:packet.commit,messageId:packet.messageId});
-      await sabotageNative(held,'apply_browser_sabotage',input);
-      return {sabotageApplied:true};
+      await store.reserveGameplay({dna:cell.dna,recipient:cell.agent,sender:packet.sender,
+        commit:packet.commit,messageId:packet.messageId},packet.signature);
+      const selected=await store.getSelectedBrowserLobby(cell.dna,cell.agent);
+      const currentKey=await store.getCell(cell.dna,cell.agent);
+      if(!eq(selected,input.round.lobby)||currentKey?.epoch!==packet.keyEpoch||
+         !eq(currentKey?.keyId,packet.keyId))throw Error('sabotage round or recipient key changed');
+      const result=await sabotageNative(held,'apply_browser_sabotage',input);
+      return {sabotageApplied:true,action:exactly(result,'action')};
     });
   }
   async function browserSabotage(contextId, request, payload) {

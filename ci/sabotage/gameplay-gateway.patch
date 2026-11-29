@@ -1,0 +1,3199 @@
+diff --git a/API.md b/API.md
+index 7c4a71c6fa2258c711040bb2ddc5b3dad799a1df..16b7db39ecc6be6e94a7d1a4035854d6c4184b8e 100644
+--- a/API.md
++++ b/API.md
+@@ -9,7 +9,7 @@ All responses are JSON. Errors return `{ "error": "<message>", "code": <http_sta
+ 
+ ## Authentication
+ 
+-Authentication is **optional**. When `H2HC_LINKER_ADMIN_SECRET` is set, all DHT/K2 endpoints require a session token via `Authorization: Bearer <token>`. When unset, all endpoints are open.
++Production authentication is **required**. Set a nonempty `H2HC_LINKER_ADMIN_SECRET` and admit public keys using the admin API. HTTP DHT/K2 endpoints require a scoped session token via `Authorization: Bearer <token>`. Unauthenticated mode is supported **only** when `H2HC_LINKER_ALLOW_INSECURE_DEV=true` and bound to a loopback interface.
+ 
+ ### Capabilities
+ 
+@@ -26,7 +26,7 @@ Sessions are scoped to registered cells (agent+DNA pairs). When a client sends a
+ ### Session Lifecycle
+ 
+ Sessions have **no TTL**. They live until:
+-- The WebSocket connection disconnects (all sessions for that agent are revoked)
++- A client explicitly revokes its session; WebSocket disconnect alone does NOT revoke the token
+ - The agent is removed via `DELETE /admin/agents` (all sessions and connections are closed)
+ - A session is explicitly revoked
+ 
+@@ -311,7 +311,7 @@ Call a zome function via the conductor.
+ | `fn_name` | path | string | yes | Function name |
+ | `payload` | query | string | no | Base64 URL-safe encoded JSON payload |
+ 
+-**Auth**: None (not protected even when auth enabled)
++**Availability**: Only in explicitly enabled loopback development mode. Removed from production authenticated routing (404). No authenticated HTTP remote-call substitute is provided.
+ 
+ **Response** `200`: JSON-encoded zome function return value.
+ 
+@@ -602,6 +602,13 @@ Server confirms:
+ }
+ ```
+ 
++**P0 remote-signal policy:** `send_remote_signal` requests return an explicit
++error instead of being relayed. Native inbound `RemoteSignalEvt` messages are
++also discarded; the legacy unsigned `signal` event is never emitted from that
++source. The JSON examples above document the old frame shapes, not enabled
++P0 delivery. Re-enable only after the Agent 2 verified-envelope protocol is
++agreed and independently verified by HWC before WASM execution.
++
+ ### Agent Info Signing (Transparent Signing Protocol)
+ 
+ When kitsune2 needs to publish agent info, the server requests a signature from the browser. The agent info fields are sent in structured form so the browser can validate what it's signing.
+@@ -666,11 +673,9 @@ Server can send errors at any point:
+ 
+ ---
+ 
+-## Test Endpoints
+-
+-### `POST /test/signal`
++## Removed insecure test endpoint
+ 
+-Inject a test signal (development only, no auth).
++`POST /test/signal` is not registered in either router mode. Requests return 404 without delivering a signal.
+ 
+ ---
+ 
+@@ -681,7 +686,8 @@ Inject a test signal (development only, no auth).
+ | `H2HC_LINKER_BOOTSTRAP_URL` | yes | Kitsune2 bootstrap server URL |
+ | `H2HC_LINKER_RELAY_URL` | no | Iroh relay server URL |
+ | `H2HC_LINKER_CONDUCTOR_URL` | no | Conductor address for zome call proxying |
+-| `H2HC_LINKER_ADMIN_SECRET` | no | Enables auth layer when set |
++| `H2HC_LINKER_ADMIN_SECRET` | production | Nonempty admin secret required for production authentication |
++| `H2HC_LINKER_ALLOW_INSECURE_DEV` | dev only | Exactly `true` on a loopback listener; never a production deployment |
+ | `H2HC_LINKER_PAYLOAD_LIMIT_BYTES` | no | Max request payload size (default: 10MB) |
+ | `H2HC_LINKER_ZOME_CALL_TIMEOUT_MS` | no | Zome call timeout (default: 10000ms) |
+ | `H2HC_LINKER_REPORT` | no | Reporting mode: `"json_lines"` or `"none"` |
+diff --git a/README.md b/README.md
+index db7ac59347b29813f5d83af5aabd45f85c877291..e29cfd53c40425a003e699a6d16bbb5668a2d4bb 100644
+--- a/README.md
++++ b/README.md
+@@ -37,16 +37,24 @@ H2HC_LINKER_ADDRESS=0.0.0.0 H2HC_LINKER_PORT=8080 ./target/release/h2hc-linker
+ 
+ ## Configuration
+ 
++The gateway fails startup unless authenticated production mode is configured
++(`H2HC_LINKER_ADMIN_SECRET`), or an explicit insecure development override
++(`H2HC_LINKER_ALLOW_INSECURE_DEV=true`) is used on a loopback listener.
++Remote signals are intentionally disabled for the P0 lobby until HWC and H2HC
++agree on and independently enforce native-compatible signed envelopes.
++
+ Environment variables:
+ 
+ | Variable | Description | Default |
+ |----------|-------------|---------|
+ | `H2HC_LINKER_ADDRESS` | Bind address | `127.0.0.1` |
+ | `H2HC_LINKER_PORT` | Bind port | `8090` |
++| `H2HC_LINKER_ADMIN_SECRET` | Required for authenticated production. Configures the agent allowlist/session protocol; must be nonempty. | (required for production) |
++| `H2HC_LINKER_ALLOW_INSECURE_DEV` | Set to exactly `true` ONLY for unauthenticated development on a loopback binding. Mutually exclusive with production auth. | `false` |
+ | `H2HC_LINKER_BOOTSTRAP_URL` | Kitsune bootstrap server | (required) |
+ | `H2HC_LINKER_RELAY_URL` | Iroh relay server | None |
+ | `H2HC_LINKER_CONDUCTOR_URL` | Conductor address for zome call proxying | None |
+-| `H2HC_LINKER_LOCAL_AUTHORITY_FALLBACK` | Serve `get`/`get_links` for co-located zero-arc agents from this gateway's local publish buffer when no remote DHT authority has the data yet (see `local_authority` module docs). No authority has validated this data — it is served straight from the publish buffer. It is held internally with an *unknown* validation status (`Judged::none`), but be aware that the `/dht` routes currently render an unknown status as `Valid` on the wire (`routes/dht.rs`'s `.status.unwrap_or(Valid)` conversions, which predate this fallback and apply to remote-authority responses too). A caller therefore **cannot** distinguish locally-buffered data from authority-validated data today; disable this fallback if that trust posture is unacceptable for your deployment. Accepts `true`/`1`/`yes`/`on`/`enabled` or `false`/`0`/`no`/`off`/`disabled` (case-insensitive); any other value (including a typo or empty string) fails startup with an error rather than silently leaving the fallback enabled. | `true` |
++| `H2HC_LINKER_LOCAL_AUTHORITY_FALLBACK` | Development-only local publish-buffer lookup. Entries are unvalidated and MUST NOT be represented as valid DHT data; forbidden in authenticated mode. Prefer real native Holochain authorities. | `false` |
+ 
+ ## Releasing
+ 
+diff --git a/src/agent_proxy.rs b/src/agent_proxy.rs
+index 80bb5ae7cf4350e4bfca723426b5523853826c9c..db499706e55235e9407cb54ef294517d2a4560d2 100644
+--- a/src/agent_proxy.rs
++++ b/src/agent_proxy.rs
+@@ -35,7 +35,11 @@ pub type WsSender = mpsc::Sender<ServerMessage>;
+ pub type SignResult = Result<Bytes, String>;
+ 
+ /// Pending sign request waiting for browser response.
+-type PendingSign = oneshot::Sender<SignResult>;
++struct PendingSign {
++    agent: AgentPubKey,
++    sender: WsSender,
++    response: oneshot::Sender<SignResult>,
++}
+ 
+ /// Manages browser agent registrations and signal routing.
+ #[derive(Clone)]
+@@ -109,42 +113,44 @@ impl AgentProxyManager {
+         );
+     }
+ 
+-    /// Unregister an agent from a DNA.
+-    pub async fn unregister(&self, dna_hash: &DnaHash, agent_pubkey: &AgentPubKey) {
++    /// Remove a registration only when this exact connection still owns it.
++    pub async fn unregister_owned(
++        &self,
++        dna_hash: &DnaHash,
++        agent_pubkey: &AgentPubKey,
++        sender: &WsSender,
++    ) -> bool {
+         let key = AgentRegistration {
+             dna_hash: dna_hash.clone(),
+             agent_pubkey: agent_pubkey.clone(),
+         };
+-
+         let mut registrations = self.registrations.write().await;
+-        if registrations.remove(&key).is_some() {
+-            tracing::info!(
+-                "Agent {:?} unregistered from DNA {:?} (total registrations: {})",
+-                agent_pubkey,
+-                dna_hash,
+-                registrations.len()
+-            );
++        if !registrations
++            .get(&key)
++            .is_some_and(|s| s.same_channel(sender))
++        {
++            return false;
+         }
++        registrations.remove(&key);
++        true
+     }
+ 
+-    /// Unregister all agents associated with a given sender.
+-    ///
+-    /// This is called when a WebSocket connection closes.
+-    pub async fn unregister_all(&self, sender: &WsSender) {
++    /// Remove and report ONLY registrations owned by this connection. A
++    /// reconnecting second socket may already have replaced the old owner.
++    pub async fn unregister_all(&self, sender: &WsSender) -> Vec<(DnaHash, AgentPubKey)> {
+         let mut registrations = self.registrations.write().await;
+-        let before = registrations.len();
+-
+-        // Remove all entries where the sender matches
+-        registrations.retain(|_, s| !s.same_channel(sender));
+-
+-        let removed = before - registrations.len();
+-        if removed > 0 {
+-            tracing::info!(
+-                "Unregistered {} agents on connection close (total registrations: {})",
+-                removed,
+-                registrations.len()
+-            );
++        let owned: Vec<_> = registrations
++            .iter()
++            .filter(|(_, s)| s.same_channel(sender))
++            .map(|(key, _)| (key.dna_hash.clone(), key.agent_pubkey.clone()))
++            .collect();
++        for (dna, agent) in &owned {
++            registrations.remove(&AgentRegistration {
++                dna_hash: dna.clone(),
++                agent_pubkey: agent.clone(),
++            });
+         }
++        owned
+     }
+ 
+     /// Send a signal to a specific agent.
+@@ -207,6 +213,25 @@ impl AgentProxyManager {
+         self.registrations.read().await.contains_key(&key)
+     }
+ 
++    /// Require that the recipient is STILL registered to this exact socket,
++    /// not another/new socket with the same identity after a reconnect.
++    pub async fn is_current_sender(
++        &self,
++        dna_hash: &DnaHash,
++        agent_pubkey: &AgentPubKey,
++        sender: &WsSender,
++    ) -> bool {
++        let key = AgentRegistration {
++            dna_hash: dna_hash.clone(),
++            agent_pubkey: agent_pubkey.clone(),
++        };
++        self.registrations
++            .read()
++            .await
++            .get(&key)
++            .is_some_and(|active| active.same_channel(sender))
++    }
++
+     /// Find a WebSocket sender for an agent (any DNA).
+     ///
+     /// Returns the first sender found for this agent, regardless of which DNA
+@@ -268,7 +293,14 @@ impl AgentProxyManager {
+         // Store pending request
+         {
+             let mut pending = self.pending_signs.write().await;
+-            pending.insert(request_id.clone(), tx);
++            pending.insert(
++                request_id.clone(),
++                PendingSign {
++                    agent: agent_pubkey.clone(),
++                    sender: sender.clone(),
++                    response: tx,
++                },
++            );
+         }
+ 
+         // Serialize agent info to a JSON value for the browser to inspect and validate
+@@ -310,39 +342,29 @@ impl AgentProxyManager {
+         }
+     }
+ 
+-    /// Deliver a signature response from the browser.
+-    ///
+-    /// This is called by the WebSocket handler when a sign_response message
+-    /// is received from the browser.
+-    ///
+-    /// # Arguments
+-    ///
+-    /// * `request_id` - The request ID from the original sign request
+-    /// * `result` - The signature result (Ok with signature bytes, or Err with message)
+-    pub async fn deliver_signature(&self, request_id: &str, result: SignResult) {
+-        let sender = {
+-            let mut pending = self.pending_signs.write().await;
+-            pending.remove(request_id)
+-        };
+-
+-        if let Some(sender) = sender {
+-            if sender.send(result).is_err() {
+-                tracing::warn!(
+-                    request_id = %request_id,
+-                    "Sign request receiver dropped before response delivered"
+-                );
+-            } else {
+-                tracing::debug!(
+-                    request_id = %request_id,
+-                    "Delivered sign response"
+-                );
++    /// Deliver only when the original signing agent AND its specific WebSocket
++    /// connection answer. A failed authorization must NOT consume the pending ID.
++    pub async fn deliver_signature(
++        &self,
++        request_id: &str,
++        agent: &AgentPubKey,
++        responder: &WsSender,
++        result: SignResult,
++    ) -> bool {
++        let pending = {
++            let mut map = self.pending_signs.write().await;
++            if !map
++                .get(request_id)
++                .is_some_and(|p| &p.agent == agent && p.sender.same_channel(responder))
++            {
++                return false;
+             }
+-        } else {
+-            tracing::warn!(
+-                request_id = %request_id,
+-                "Received sign response for unknown request (may have timed out)"
+-            );
++            map.remove(request_id)
++        };
++        if let Some(pending) = pending {
++            return pending.response.send(result).is_ok();
+         }
++        false
+     }
+ 
+     /// Get the number of pending sign requests.
+@@ -388,12 +410,12 @@ mod tests {
+         assert_eq!(manager.registration_count().await, 2);
+ 
+         // Unregister first agent
+-        manager.unregister(&dna1, &agent1).await;
++        assert!(manager.unregister_owned(&dna1, &agent1, &tx).await);
+         assert!(!manager.is_registered(&dna1, &agent1).await);
+         assert_eq!(manager.registration_count().await, 1);
+ 
+         // Unregister second agent
+-        manager.unregister(&dna2, &agent2).await;
++        assert!(manager.unregister_owned(&dna2, &agent2, &tx).await);
+         assert!(!manager.is_registered(&dna2, &agent2).await);
+         assert_eq!(manager.registration_count().await, 0);
+     }
+@@ -406,7 +428,8 @@ mod tests {
+         let agent1 = test_agent(1);
+ 
+         // Unregistering a non-existent agent should not panic
+-        manager.unregister(&dna1, &agent1).await;
++        let (tx, _rx) = mpsc::channel(4);
++        assert!(!manager.unregister_owned(&dna1, &agent1, &tx).await);
+         assert_eq!(manager.registration_count().await, 0);
+     }
+ 
+@@ -453,8 +476,9 @@ mod tests {
+ 
+         assert_eq!(manager.registration_count().await, 3);
+ 
+-        // Unregister all for tx1
+-        manager.unregister_all(&tx1).await;
++        // Unregister all for tx1, reporting exactly which pairs were removed.
++        let removed = manager.unregister_all(&tx1).await;
++        assert_eq!(removed.len(), 2);
+ 
+         // Only tx2's agent should remain
+         assert_eq!(manager.registration_count().await, 1);
+@@ -463,6 +487,61 @@ mod tests {
+         assert!(manager.is_registered(&dna1, &agent2).await);
+     }
+ 
++    #[tokio::test]
++    async fn unauthorized_owner_cannot_remove_replaced_registration() {
++        let manager = AgentProxyManager::new();
++        let dna = test_dna(10);
++        let agent = test_agent(11);
++        let (old_sender, _old_rx) = mpsc::channel(4);
++        let (new_sender, _new_rx) = mpsc::channel(4);
++        manager
++            .register(dna.clone(), agent.clone(), old_sender.clone())
++            .await;
++        manager
++            .register(dna.clone(), agent.clone(), new_sender.clone())
++            .await;
++        assert!(!manager.unregister_owned(&dna, &agent, &old_sender).await);
++        assert!(manager.unregister_all(&old_sender).await.is_empty());
++        assert!(manager.is_registered(&dna, &agent).await);
++        assert!(manager.unregister_owned(&dna, &agent, &new_sender).await);
++    }
++
++    #[tokio::test]
++    async fn forged_sign_response_does_not_consume_request() {
++        let manager = AgentProxyManager::new();
++        let (owner, _owner_rx) = mpsc::channel(4);
++        let (attacker, _attacker_rx) = mpsc::channel(4);
++        let (tx, rx) = oneshot::channel();
++        let agent = test_agent(21);
++        let other = test_agent(22);
++        manager.pending_signs.write().await.insert(
++            "req".into(),
++            PendingSign {
++                agent: agent.clone(),
++                sender: owner.clone(),
++                response: tx,
++            },
++        );
++        assert!(
++            !manager
++                .deliver_signature("req", &other, &owner, Ok(Bytes::from(vec![1; 64])))
++                .await
++        );
++        assert!(
++            !manager
++                .deliver_signature("req", &agent, &attacker, Ok(Bytes::from(vec![1; 64])))
++                .await
++        );
++        assert_eq!(manager.pending_sign_count().await, 1);
++        assert!(
++            manager
++                .deliver_signature("req", &agent, &owner, Ok(Bytes::from(vec![2; 64])))
++                .await
++        );
++        assert_eq!(rx.await.unwrap().unwrap().len(), 64);
++        assert_eq!(manager.pending_sign_count().await, 0);
++    }
++
+     #[tokio::test]
+     async fn test_send_signal_to_registered_agent() {
+         let manager = AgentProxyManager::new();
+diff --git a/src/auth/memory_store.rs b/src/auth/memory_store.rs
+index aa1d4ba34ffdc6d903ea48c52dc88056fae1b0f3..423e7e3c5b4a0e8136d9259f4672a1fca766b18d 100644
+--- a/src/auth/memory_store.rs
++++ b/src/auth/memory_store.rs
+@@ -77,12 +77,13 @@ impl SessionStore for MemorySessionStore {
+         &self,
+         agent_pubkey: &AgentPubKey,
+     ) -> SessionStoreResult<Option<SessionToken>> {
+-        let inner = self.inner.read().await;
++        // Hold the same write lock as remove_agent through insertion:
++        // a concurrent remove cannot leave a freshly inserted stale bearer.
++        let mut inner = self.inner.write().await;
+         let Some(allowed) = inner.allowed_agents.get(agent_pubkey) else {
+             return Ok(None);
+         };
+         let capabilities = allowed.capabilities.clone();
+-        drop(inner);
+ 
+         let token = SessionToken::generate();
+         let info = SessionInfo {
+@@ -91,7 +92,6 @@ impl SessionStore for MemorySessionStore {
+             registered_dnas: std::collections::HashSet::new(),
+         };
+ 
+-        let mut inner = self.inner.write().await;
+         inner.sessions.insert(token.0.clone(), info);
+         Ok(Some(token))
+     }
+diff --git a/src/auth/middleware.rs b/src/auth/middleware.rs
+index 1779d8aa14ed0166884b6c10bb8eed275bd6c2ef..7991553e1b83af842bed83144a1b6e12208760d8 100644
+--- a/src/auth/middleware.rs
++++ b/src/auth/middleware.rs
+@@ -105,7 +105,7 @@ async fn check_capability(
+ /// Extracts `dna_hash` from axum's path parameters and checks it against the
+ /// session's registered DNAs. Returns 403 if the DNA is not in scope.
+ pub async fn require_dna_scope(
+-    State(_state): State<AppState>,
++    State(state): State<AppState>,
+     Path(params): Path<HashMap<String, String>>,
+     req: Request,
+     next: Next,
+@@ -133,8 +133,17 @@ pub async fn require_dna_scope(
+         }
+     };
+ 
+-    if !auth_ctx.has_dna(&dna_hash) {
+-        return (StatusCode::FORBIDDEN, "Session not authorized for this DNA").into_response();
++    if !auth_ctx.has_dna(&dna_hash)
++        || !state
++            .agent_proxy
++            .is_registered(&dna_hash, &auth_ctx.agent_pubkey)
++            .await
++    {
++        return (
++            StatusCode::FORBIDDEN,
++            "No active authenticated registration for this DNA",
++        )
++            .into_response();
+     }
+ 
+     next.run(req).await
+@@ -445,7 +454,7 @@ mod tests {
+         let resp = app
+             .oneshot(
+                 HttpRequest::builder()
+-                    .uri(&format!("/dht/{}/record/some-hash", dna))
++                    .uri(format!("/dht/{}/record/some-hash", dna))
+                     .header("authorization", format!("Bearer {}", token.as_str()))
+                     .body(Body::empty())
+                     .unwrap(),
+@@ -472,19 +481,40 @@ mod tests {
+         store.register_dna_for_agent(&test_agent(1), &dna).await;
+ 
+         let state = test_app_state(store);
+-        let app = build_test_router(state);
++        let (sender, _receiver) = tokio::sync::mpsc::channel(4);
++        state
++            .agent_proxy
++            .register(dna.clone(), test_agent(1), sender.clone())
++            .await;
++        let app = build_test_router(state.clone());
+ 
+         let resp = app
+             .oneshot(
+                 HttpRequest::builder()
+-                    .uri(&format!("/dht/{}/record/some-hash", dna))
++                    .uri(format!("/dht/{}/record/some-hash", dna))
+                     .header("authorization", format!("Bearer {}", token.as_str()))
+                     .body(Body::empty())
+                     .unwrap(),
+             )
+             .await
+             .unwrap();
+-
+         assert_eq!(resp.status(), StatusCode::OK);
++        assert!(
++            state
++                .agent_proxy
++                .unregister_owned(&dna, &test_agent(1), &sender)
++                .await
++        );
++        let response = build_test_router(state)
++            .oneshot(
++                HttpRequest::builder()
++                    .uri(format!("/dht/{}/record/some-hash", dna))
++                    .header("authorization", format!("Bearer {}", token.as_str()))
++                    .body(Body::empty())
++                    .unwrap(),
++            )
++            .await
++            .unwrap();
++        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+     }
+ }
+diff --git a/src/auth/store.rs b/src/auth/store.rs
+index 470e2d6761e9746997ab6ae02b3723a21bc0e312..50982f91f3c655168a4a9aabd1560fa5657d3ec0 100644
+--- a/src/auth/store.rs
++++ b/src/auth/store.rs
+@@ -9,10 +9,15 @@ use crate::agent_proxy::WsSender;
+ use holochain_types::prelude::{AgentPubKey, DnaHash};
+ use std::collections::HashMap;
+ use std::sync::Arc;
+-use tokio::sync::RwLock;
++use std::time::{Duration, Instant};
++use tokio::sync::{broadcast, Mutex, RwLock};
+ 
+ use super::memory_store::MemorySessionStore;
+ 
++const GAMEPLAY_RATE_WINDOW: Duration = Duration::from_secs(1);
++const GAMEPLAY_RATE_BURST: u8 = 4;
++const MAX_ACTIVE_GAMEPLAY_SENDERS: usize = 4096;
++
+ /// The shared authentication store.
+ ///
+ /// Delegates agent/session persistence to a [`SessionStore`] backend.
+@@ -21,6 +26,11 @@ use super::memory_store::MemorySessionStore;
+ pub struct AuthStore {
+     store: Arc<dyn SessionStore>,
+     ws_senders: Arc<RwLock<HashMap<AgentPubKey, Vec<WsSender>>>>,
++    // Every socket subscribes before authentication. Revocation is per agent.
++    revocations: broadcast::Sender<AgentPubKey>,
++    // Serialize final private dispatch against administrator revocation.
++    role_dispatch_gate: Arc<Mutex<()>>,
++    gameplay_rate: Arc<Mutex<HashMap<AgentPubKey, (Instant, u8)>>>,
+ }
+ 
+ impl Default for AuthStore {
+@@ -37,10 +47,31 @@ impl AuthStore {
+ 
+     /// Create with a specific backend.
+     pub fn with_store(store: Arc<dyn SessionStore>) -> Self {
++        let (revocations, _) = broadcast::channel(128);
+         Self {
+             store,
+             ws_senders: Arc::new(RwLock::new(HashMap::new())),
++            revocations,
++            role_dispatch_gate: Arc::new(Mutex::new(())),
++            gameplay_rate: Arc::new(Mutex::new(HashMap::new())),
++        }
++    }
++
++    /// Limit admitted gameplay frames per Lair identity across DNA and sockets.
++    /// Role request and delivery traffic is outside this budget.
++    pub(crate) async fn allow_gameplay_frame(&self, agent: &AgentPubKey) -> bool {
++        let mut windows = self.gameplay_rate.lock().await;
++        let now = Instant::now();
++        windows.retain(|_, (start, _)| now.duration_since(*start) < GAMEPLAY_RATE_WINDOW);
++        if !windows.contains_key(agent) && windows.len() >= MAX_ACTIVE_GAMEPLAY_SENDERS {
++            return false;
++        }
++        let (_, count) = windows.entry(agent.clone()).or_insert((now, 0));
++        if *count == GAMEPLAY_RATE_BURST {
++            return false;
+         }
++        *count += 1;
++        true
+     }
+ 
+     // --- Agent management (delegated) ---
+@@ -53,11 +84,14 @@ impl AuthStore {
+ 
+     /// Remove an agent. Revokes all sessions and closes all WS connections.
+     pub async fn remove_agent(&self, agent_pubkey: &AgentPubKey) -> bool {
++        let _dispatch_gate = self.role_dispatch_gate.lock().await;
+         match self.store.remove_agent(agent_pubkey).await {
+             Ok(removed) => {
+                 if removed {
+-                    let mut ws = self.ws_senders.write().await;
+-                    ws.remove(agent_pubkey);
++                    // Remove every registered sender, then notify ALL live
++                    // sockets (including ones racing with WS sender register).
++                    self.ws_senders.write().await.remove(agent_pubkey);
++                    let _ = self.revocations.send(agent_pubkey.clone());
+                 }
+                 removed
+             }
+@@ -118,6 +152,7 @@ impl AuthStore {
+     }
+ 
+     pub async fn revoke_session(&self, token: &str) -> bool {
++        let _dispatch_gate = self.role_dispatch_gate.lock().await;
+         self.store.revoke_session(token).await.unwrap_or_else(|e| {
+             tracing::error!(error = %e, "Failed to revoke session");
+             false
+@@ -134,6 +169,7 @@ impl AuthStore {
+ 
+     /// Revoke all sessions for an agent. Called on WebSocket disconnect.
+     pub async fn revoke_sessions_for_agent(&self, agent_pubkey: &AgentPubKey) -> usize {
++        let _dispatch_gate = self.role_dispatch_gate.lock().await;
+         self.store
+             .revoke_sessions_for_agent(agent_pubkey)
+             .await
+@@ -151,8 +187,18 @@ impl AuthStore {
+         })
+     }
+ 
++    /// Only authenticated in-memory dispatch uses this lock. Never persist queued roles.
++    pub fn role_dispatch_gate(&self) -> Arc<Mutex<()>> {
++        self.role_dispatch_gate.clone()
++    }
++
+     // --- WS connection tracking (always in-memory) ---
+ 
++    /// Receive per-agent administrative revocations. No bearer is broadcast.
++    pub fn subscribe_revocations(&self) -> broadcast::Receiver<AgentPubKey> {
++        self.revocations.subscribe()
++    }
++
+     /// Register a WS sender for an agent (called on successful WS auth).
+     pub async fn register_ws_sender(&self, agent_pubkey: &AgentPubKey, sender: WsSender) {
+         let mut ws = self.ws_senders.write().await;
+@@ -224,6 +270,56 @@ mod tests {
+         assert_eq!(store.ws_connection_count(&test_agent(1)).await, 0);
+     }
+ 
++    #[tokio::test]
++    async fn test_revocation_invalidates_every_session_and_notifies_all_sockets() {
++        let store = AuthStore::new();
++        let a = test_agent(1);
++        let b = test_agent(2);
++        store
++            .add_agent(test_allowed_agent(1, &[Capability::DhtRead]))
++            .await;
++        store
++            .add_agent(test_allowed_agent(2, &[Capability::DhtRead]))
++            .await;
++
++        let a_old_1 = store.create_session(&a).await.unwrap();
++        let a_old_2 = store.create_session(&a).await.unwrap();
++        let b_token = store.create_session(&b).await.unwrap();
++        let mut socket_a1 = store.subscribe_revocations();
++        let mut socket_a2 = store.subscribe_revocations();
++        let mut socket_b = store.subscribe_revocations();
++
++        let (tx_a1, _rx_a1) = mpsc::channel(1);
++        let (tx_a2, _rx_a2) = mpsc::channel(1);
++        let (tx_b, _rx_b) = mpsc::channel(1);
++        store.register_ws_sender(&a, tx_a1).await;
++        store.register_ws_sender(&a, tx_a2).await;
++        store.register_ws_sender(&b, tx_b).await;
++        assert_eq!(store.ws_connection_count(&a).await, 2);
++        assert_eq!(store.ws_connection_count(&b).await, 1);
++
++        assert!(store.remove_agent(&a).await);
++        assert_eq!(socket_a1.try_recv().unwrap(), a);
++        assert_eq!(socket_a2.try_recv().unwrap(), a);
++        // Another socket can receive the notice but must filter by its own
++        // authenticated identity. It remains registered and authorized.
++        assert_ne!(socket_b.try_recv().unwrap(), b);
++        assert_eq!(store.ws_connection_count(&a).await, 0);
++        assert_eq!(store.ws_connection_count(&b).await, 1);
++        assert!(store.validate_session(a_old_1.as_str()).await.is_none());
++        assert!(store.validate_session(a_old_2.as_str()).await.is_none());
++        assert!(store.validate_session(b_token.as_str()).await.is_some());
++        assert!(store.create_session(&a).await.is_none());
++
++        store
++            .add_agent(test_allowed_agent(1, &[Capability::DhtRead]))
++            .await;
++        let a_new = store.create_session(&a).await.unwrap();
++        assert!(store.validate_session(a_new.as_str()).await.is_some());
++        assert!(store.validate_session(a_old_1.as_str()).await.is_none());
++        assert!(store.validate_session(a_old_2.as_str()).await.is_none());
++    }
++
+     #[tokio::test]
+     async fn test_multiple_ws_connections_per_agent() {
+         let store = AuthStore::new();
+diff --git a/src/auth/types.rs b/src/auth/types.rs
+index 7323239242ef5c68ec95c4b1a2e50eedc8a93336..f1e29a04e432a25c8691f2d458480e9432ffb40b 100644
+--- a/src/auth/types.rs
++++ b/src/auth/types.rs
+@@ -14,6 +14,14 @@ pub enum Capability {
+     DhtWrite,
+     /// GET /k2/* endpoints
+     K2,
++    /// Seated player -> host; operator grants independently of DHT and signals.
++    GameRoleRequest,
++    /// Host -> one committed-seat recipient; operator grants independently.
++    GameRoleDeliver,
++    /// A seated impostor's opaque intent to the selected host.
++    GameSabotageRequest,
++    /// A seated impostor's opaque kill intent to the selected host.
++    GameKillRequest,
+ }
+ 
+ /// An agent that has been granted access to the gateway.
+diff --git a/src/config.rs b/src/config.rs
+index 5bbe5d252a76a9ef5354ffa4c4f70ea90e6ddd9b..18e5c46f0f7fbeeb7285f201b1b764d9d1882188 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -125,6 +125,8 @@ pub struct Configuration {
+     /// Admin secret for authentication (from H2HC_LINKER_ADMIN_SECRET)
+     /// When set, enables the auth layer.
+     pub admin_secret: Option<String>,
++    /// Explicit, loopback-only escape hatch for unauthenticated local development.
++    pub allow_insecure_dev: bool,
+ 
+     /// Session store backend (from H2HC_LINKER_SESSION_STORE)
+     pub session_store: SessionStoreConfig,
+@@ -146,8 +148,8 @@ pub struct Configuration {
+     /// no remote DHT authority has the data yet (from
+     /// `H2HC_LINKER_LOCAL_AUTHORITY_FALLBACK`).
+     ///
+-    /// Defaults to `true` so existing deployments are unaffected by this
+-    /// field's introduction. Data served through this path carries an
++    /// Defaults to `false`: local buffered ops have not passed integrity validation.
++    /// Only enable in explicit loopback development mode. Data served through this path carries an
+     /// *unknown* validation status (`Judged::none`), not a real authority's
+     /// verdict - see the `local_authority` module doc comment - so this is
+     /// an operator-facing kill switch for that code path in case it needs to
+@@ -165,12 +167,13 @@ impl Default for Configuration {
+             websocket: WebSocketConfig::default(),
+             zome_call_timeout: DEFAULT_ZOME_CALL_TIMEOUT,
+             admin_secret: None,
++            allow_insecure_dev: false,
+             session_store: SessionStoreConfig::default(),
+             report: ReportConfig::None,
+             report_path: PathBuf::from("/tmp/h2hc-linker-reports"),
+             identity: IdentityConfig::default(),
+             registration: None,
+-            local_authority_fallback_enabled: true,
++            local_authority_fallback_enabled: false,
+         }
+     }
+ }
+@@ -252,6 +255,19 @@ impl Configuration {
+             config.admin_secret = Some(secret);
+         }
+ 
++        // Fail closed by default: only an explicit opt-in permits local unauthenticated use.
++        if let Ok(value) = std::env::var("H2HC_LINKER_ALLOW_INSECURE_DEV") {
++            config.allow_insecure_dev = match value.as_str() {
++                "true" => true,
++                "false" => false,
++                _ => {
++                    return Err(anyhow::anyhow!(
++                        "H2HC_LINKER_ALLOW_INSECURE_DEV must be exactly 'true' or 'false'"
++                    ))
++                }
++            };
++        }
++
+         // Registration configuration (opt-in)
+         let joining_service_url = std::env::var("H2HC_LINKER_JOINING_SERVICE_URL").ok();
+         let public_url = std::env::var("H2HC_LINKER_PUBLIC_URL").ok();
+@@ -382,8 +398,10 @@ mod tests {
+ 
+     #[test]
+     fn test_auth_enabled_with_secret() {
+-        let mut config = Configuration::default();
+-        config.admin_secret = Some("test-secret".to_string());
++        let config = Configuration {
++            admin_secret: Some("test-secret".to_string()),
++            ..Default::default()
++        };
+         assert!(config.auth_enabled());
+     }
+ }
+diff --git a/src/gateway_kitsune.rs b/src/gateway_kitsune.rs
+index 0629abf2717bc422f02a4a8011af1308c194c7e8..0bae42c6f019425d1f54944c88412c9909aaa122 100644
+--- a/src/gateway_kitsune.rs
++++ b/src/gateway_kitsune.rs
+@@ -42,11 +42,6 @@ use std::sync::Arc;
+ use tokio::sync::RwLock;
+ use tracing::{debug, info, warn};
+ 
+-/// Convert signal payload (ExternIO) to a base64-encoded string.
+-fn signal_to_b64(signal: &ExternIO) -> String {
+-    base64::engine::general_purpose::STANDARD.encode(&signal.0)
+-}
+-
+ /// Top-level kitsune2 handler for the gateway.
+ ///
+ /// This implements `KitsuneHandler` and creates `ProxySpaceHandler`
+@@ -173,7 +168,10 @@ impl KitsuneHandler for KitsuneProxy {
+ /// them to pending DhtQuery requests.
+ #[derive(Debug)]
+ struct ProxySpaceHandler {
++    #[allow(dead_code)] // Retained for future authenticated native signal routing.
+     space_id: SpaceId,
++    // Retained for P1 verified signals; deliberately unused in fail-closed P0.
++    #[allow(dead_code)]
+     agent_proxy: AgentProxyManager,
+     /// Shared pending DHT responses for routing responses to DhtQuery requests
+     pending_dht_responses: PendingDhtResponses,
+@@ -239,50 +237,11 @@ impl SpaceHandler for ProxySpaceHandler {
+ impl ProxySpaceHandler {
+     fn handle_wire_message(&self, msg: WireMessage, from_peer: &Url) {
+         match msg {
+-            WireMessage::RemoteSignalEvt {
+-                to_agent,
+-                zome_call_params_serialized,
+-                signature: _,
+-            } => {
+-                info!(
+-                    ?to_agent,
+-                    %from_peer,
+-                    payload_len = zome_call_params_serialized.0.len(),
+-                    "Received RemoteSignalEvt for browser agent"
+-                );
+-
+-                // Convert SpaceId to DnaHash using the built-in conversion
+-                let dna_hash = DnaHash::from_k2_space(&self.space_id);
+-
+-                // to_agent is already an AgentPubKey
+-                let signal_data = signal_to_b64(&zome_call_params_serialized);
+-
+-                // Create the server message with string representations for JSON
+-                // Note: from_agent is "remote" since we don't have the sender's
+-                // agent key in RemoteSignalEvt (it's embedded in zome_call_params)
+-                let server_msg = ServerMessage::Signal {
+-                    dna_hash: dna_hash.to_string(),
+-                    to_agent: to_agent.to_string(),
+-                    from_agent: "remote".to_string(),
+-                    zome_name: "recv_remote_signal".to_string(),
+-                    signal: signal_data,
+-                };
+-
+-                // Forward to the registered browser agent via AgentProxyManager
+-                // spawn a task since send_signal is async and recv_notify is sync
+-                let agent_proxy = self.agent_proxy.clone();
+-                tokio::spawn(async move {
+-                    let sent = agent_proxy
+-                        .send_signal(&dna_hash, &to_agent, server_msg)
+-                        .await;
+-                    if sent {
+-                        debug!(
+-                            dna = %dna_hash,
+-                            agent = %to_agent,
+-                            "Remote signal forwarded to browser agent"
+-                        );
+-                    }
+-                });
++            WireMessage::RemoteSignalEvt { to_agent, .. } => {
++                // P0: fail closed. Forwarding the unsigned payload would make
++                // HWC execute a zome call with unverified sender provenance.
++                warn!(%to_agent, %from_peer,
++                    "Rejecting inbound remote signal until authenticated envelope is supported");
+             }
+ 
+             // DHT query response messages - route to pending DhtQuery requests
+@@ -761,7 +720,8 @@ impl GatewayKitsune {
+                 .await
+             {
+                 // Create signal payload for browser delivery
+-                let signal_data = signal_to_b64(&ExternIO(signal.zome_call_params.clone()));
++                let signal_data =
++                    base64::engine::general_purpose::STANDARD.encode(&signal.zome_call_params);
+                 let server_msg = ServerMessage::Signal {
+                     dna_hash: dna_hash.to_string(),
+                     to_agent: target_agent.to_string(),
+@@ -1084,7 +1044,7 @@ mod tests {
+     }
+ 
+     #[tokio::test]
+-    async fn test_signal_forwarding_to_registered_agent() {
++    async fn test_unverified_native_signal_rejected() {
+         use tokio::sync::mpsc;
+ 
+         // Create test data - use DnaHash reconstructed from SpaceId for consistency
+@@ -1126,32 +1086,11 @@ mod tests {
+         let result = handler.recv_notify(from_peer, space_id.clone(), encoded);
+         assert!(result.is_ok());
+ 
+-        // Give the spawned task time to run
+-        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+-
+-        // Verify the signal was forwarded
+-        let expected_to_agent = to_agent.to_string();
+-        let received = rx.try_recv().expect("Expected to receive forwarded signal");
+-        match received {
+-            crate::routes::websocket::ServerMessage::Signal {
+-                dna_hash,
+-                to_agent: received_to_agent,
+-                from_agent,
+-                zome_name,
+-                signal,
+-            } => {
+-                // dna_hash in the message should be the HoloHash string representation
+-                assert_eq!(dna_hash, dna.to_string());
+-                assert_eq!(received_to_agent, expected_to_agent);
+-                assert_eq!(from_agent, "remote");
+-                assert_eq!(zome_name, "recv_remote_signal");
+-                // Signal should be base64-encoded version of the zome_call_params
+-                let expected_signal =
+-                    base64::engine::general_purpose::STANDARD.encode(&zome_call_params.0);
+-                assert_eq!(signal, expected_signal);
+-            }
+-            other => panic!("Expected Signal message, got {other:?}"),
+-        }
++        // A malformed/unverified message MUST NOT reach the receiver at all.
++        assert!(matches!(
++            rx.try_recv(),
++            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
++        ));
+     }
+ 
+     #[tokio::test]
+diff --git a/src/lib.rs b/src/lib.rs
+index e11e2ff5aa3992b3beb0625d53d923e20cffd881..ec9e0cac1f361b269702c271d4cbb6bdd503388c 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -24,6 +24,7 @@ pub(crate) mod dht_query;
+ mod error;
+ pub(crate) mod gateway_kitsune;
+ pub mod identity;
++#[allow(dead_code)] // Legacy Kitsune compatibility implementation, inactive in P0.
+ mod kitsune;
+ pub(crate) mod linker_report;
+ pub(crate) mod local_authority;
+diff --git a/src/local_authority.rs b/src/local_authority.rs
+index 19edba1b4f02ea422c935cd7c3b14ef8fa8501f6..0cd8fcd0967a24ab680e1fb1ce0f2d728db33b4f 100644
+--- a/src/local_authority.rs
++++ b/src/local_authority.rs
+@@ -36,25 +36,17 @@
+ //!   today);
+ //! - warrants are never synthesized.
+ //!
+-//! Every served action IS given an honest validation status, though: `TempOpStore`
+-//! holds ops as soon as they're published, before any authority (real or otherwise)
+-//! has validated them, so this module has no basis for asserting `Valid` -- it reports
+-//! `Judged::none` (`status: None`, i.e. "unvalidated/unknown") instead. This is safe
+-//! for existing consumers of this data: `routes::dht.rs`'s wire-to-JSON conversions
+-//! already treat `None` the same as `Valid` when deciding what to surface to a caller
+-//! (`.status.map(|s| s == ValidationStatus::Valid).unwrap_or(true)`), and neither the
+-//! HWC extension nor core ever branches on a fetched record/link's validation status.
+-//! Stamping `Valid` here would have been actively misleading for anything that DOES
+-//! start caring about validation status later (e.g. a future warrant/rejection path).
+-//!
+-//! This is enough to let one hosted agent's freshly published record or link become
+-//! visible to another hosted agent immediately, which is the concrete gap that leaves
+-//! co-located zero-arc agents unable to see each other at all.
++//! Local buffered actions are marked `Judged::none` because they have not
++//! passed validation by a real Holochain authority. The public read conversion
++//! must never promote `None` to `Valid`; consumers cannot trust these as
++//! integrity-validated records, links, or activity. A signature alone proves
++//! authorship, not integrity. The production startup guard rejects enabling
++//! this local-authority bypass with authentication; it is off by default.
+ //!
+ //! # Enabling/disabling
+ //!
+ //! Gated by `Configuration::local_authority_fallback_enabled`
+-//! (`H2HC_LINKER_LOCAL_AUTHORITY_FALLBACK`, default enabled) - see `service.rs`'s
++//! (`H2HC_LINKER_LOCAL_AUTHORITY_FALLBACK`, default disabled) - see `service.rs`'s
+ //! `DhtQuery::with_local_ops` call site. An operator can disable this fallback in the
+ //! field without a rebuild if it ever causes trouble.
+ 
+diff --git a/src/router.rs b/src/router.rs
+index f0f49b2f49ab6d2031fc24dd7d7668e3d22c2d9a..4a3c7864681448e9fe1e79657765f9418c3c7ddd 100644
+--- a/src/router.rs
++++ b/src/router.rs
+@@ -13,8 +13,8 @@ use crate::auth::middleware::{
+ };
+ use crate::routes::{
+     dht_count_links, dht_get_agent_activity, dht_get_details, dht_get_links, dht_get_record,
+-    dht_must_get_agent_activity, dht_publish, health_check, kitsune_routes, test_signal,
+-    websocket::ws_handler, zome_call,
++    dht_must_get_agent_activity, dht_publish, health_check, kitsune_routes, websocket::ws_handler,
++    zome_call,
+ };
+ use crate::service::AppState;
+ 
+@@ -59,8 +59,6 @@ fn create_open_router(app_state: AppState, cors: CorsLayer, body_limit: usize) -
+         .route("/health", get(health_check))
+         // WebSocket for browser extension connections
+         .route("/ws", get(ws_handler))
+-        // Test endpoint for signal forwarding (development only)
+-        .route("/test/signal", post(test_signal))
+         // DHT read endpoints
+         .merge(dht_routes())
+         // DHT publish endpoint (via kitsune2)
+@@ -124,15 +122,95 @@ fn create_authenticated_router(app_state: AppState, cors: CorsLayer, body_limit:
+         // Always open
+         .route("/health", get(health_check))
+         .route("/ws", get(ws_handler))
+-        .route("/test/signal", post(test_signal))
+         // Protected routes
+         .merge(dht_read_routes)
+         .merge(dht_write_routes)
+         .nest("/k2", k2_routes)
+         .nest("/admin", admin_routes)
+-        // Zome call (deprecated, no auth)
+-        .route("/api/{dna_hash}/{zome_name}/{fn_name}", get(zome_call))
+         .with_state(app_state)
+         .layer(DefaultBodyLimit::max(body_limit))
+         .layer(cors)
+ }
++
++#[cfg(test)]
++mod security_tests {
++    use super::*;
++    use crate::agent_proxy::AgentProxyManager;
++    use crate::auth::AuthStore;
++    use crate::config::Configuration;
++    use crate::routes::kitsune::KitsuneState;
++    use axum::body::Body;
++    use axum::http::{Request, StatusCode};
++    use holochain_types::prelude::{AgentPubKey, DnaHash};
++    use std::sync::Arc;
++    use tokio::sync::mpsc::error::TryRecvError;
++    use tower::ServiceExt;
++
++    fn test_state(authenticated: bool) -> AppState {
++        AppState {
++            configuration: Configuration::default(),
++            agent_proxy: AgentProxyManager::new(),
++            gateway_kitsune: None,
++            kitsune_state: Arc::new(KitsuneState {
++                enabled: false,
++                bootstrap_url: None,
++                relay_url: None,
++                kitsune: None,
++            }),
++            app_conn: None,
++            temp_op_store: None,
++            dht_query: None,
++            auth_store: authenticated.then(AuthStore::new),
++        }
++    }
++
++    /// Every router mode must reject the old unauthenticated signal-injection
++    /// endpoint and must leave the intended receiver's queue untouched.
++    #[tokio::test]
++    async fn authenticated_router_exposes_no_legacy_http_zome_call() {
++        let response = create_router(test_state(true))
++            .oneshot(
++                Request::builder()
++                    .uri("/api/any-dna/game/recv_remote_signal")
++                    .body(Body::empty())
++                    .unwrap(),
++            )
++            .await
++            .unwrap();
++        assert_eq!(response.status(), StatusCode::NOT_FOUND);
++    }
++
++    #[tokio::test]
++    async fn production_router_has_no_test_signal_route_or_side_effect() {
++        for authenticated in [true, false] {
++            let state = test_state(authenticated);
++            let dna = DnaHash::from_raw_36(vec![1; 36]);
++            let agent = AgentPubKey::from_raw_36(vec![2; 36]);
++            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
++            state
++                .agent_proxy
++                .register(dna.clone(), agent.clone(), tx.clone())
++                .await;
++
++            let body = serde_json::json!({
++                "dna_hash": dna.to_string(),
++                "agent_pubkey": agent.to_string(),
++                "zome_name": "game",
++                "signal": "AQID"
++            });
++            let response = create_router(state)
++                .oneshot(
++                    Request::builder()
++                        .method("POST")
++                        .uri("/test/signal")
++                        .header("content-type", "application/json")
++                        .body(Body::from(body.to_string()))
++                        .unwrap(),
++                )
++                .await
++                .unwrap();
++            assert_eq!(response.status(), StatusCode::NOT_FOUND);
++            assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
++        }
++    }
++}
+diff --git a/src/routes/dht.rs b/src/routes/dht.rs
+index 4a4035f4d6712ee62a4287b584e899263a4f0cca..598a17e637839a970771a6b200ae2d19beb7476f 100644
+--- a/src/routes/dht.rs
++++ b/src/routes/dht.rs
+@@ -458,6 +458,10 @@ fn wire_record_ops_to_record(record_ops: &WireRecordOps) -> serde_json::Value {
+         None => return serde_json::Value::Null,
+     };
+ 
++    // Never return an unvalidated or rejected buffered action as a trusted record.
++    if judged_signed_action.status != Some(ValidationStatus::Valid) {
++        return serde_json::Value::Null;
++    }
+     let signed_action_hashed = judged_signed_action_to_hashed(judged_signed_action);
+     let vis = signed_action_hashed.action().entry_visibility();
+     let record_entry = RecordEntry::new(vis, record_ops.entry.clone());
+@@ -496,7 +500,7 @@ fn wire_entry_ops_to_record(entry_ops: &WireEntryOps) -> serde_json::Value {
+         let is_valid = judged_create
+             .status
+             .map(|s| s == ValidationStatus::Valid)
+-            .unwrap_or(true);
++            .unwrap_or(false);
+         if !is_valid {
+             continue;
+         }
+@@ -543,9 +547,10 @@ fn wire_record_ops_to_details(record_ops: &WireRecordOps) -> serde_json::Value {
+     let record_entry = RecordEntry::new(vis, record_ops.entry.clone());
+     let record = Record::new(signed_action_hashed, record_entry);
+ 
+-    let validation_status = judged_signed_action
+-        .status
+-        .unwrap_or(ValidationStatus::Valid);
++    let Some(validation_status) = judged_signed_action.status else {
++        // The linker has no integrity-validation verdict for local buffered ops.
++        return serde_json::Value::Null;
++    };
+ 
+     let deletes: Vec<SignedActionHashed> = record_ops
+         .deletes
+@@ -592,7 +597,7 @@ fn wire_entry_ops_to_details(entry_ops: &WireEntryOps) -> serde_json::Value {
+         let is_valid = judged_create
+             .status
+             .map(|s| s == ValidationStatus::Valid)
+-            .unwrap_or(true);
++            .unwrap_or(false);
+ 
+         if is_valid {
+             actions.push(signed_action_hashed);
+@@ -665,6 +670,9 @@ fn wire_link_ops_to_links(
+     ops.creates
+         .iter()
+         .filter_map(|judged_create| {
++            if judged_create.status != Some(ValidationStatus::Valid) {
++                return None;
++            }
+             let action = judged_create.data.data();
+             let ActionData::CreateLink(create_link) = &action.data else {
+                 return None;
+@@ -705,6 +713,40 @@ mod tests {
+     };
+     use holo_hash::HashableContentExtSync;
+ 
++    #[test]
++    fn unknown_buffered_actions_are_not_returned_as_valid_records_or_links() {
++        let unknown = WireRecordOps {
++            action: Some(Judged::none(test_signed_action_for_entry())),
++            deletes: vec![],
++            updates: vec![],
++            entry: Some(test_entry()),
++            warrants: vec![],
++        };
++        assert!(wire_record_ops_to_record(&unknown).is_null());
++        assert!(wire_record_ops_to_details(&unknown).is_null());
++
++        let entry_ops = WireEntryOps {
++            creates: vec![Judged::none(test_signed_action_for_entry())],
++            deletes: vec![],
++            updates: vec![],
++            entry: Some(EntryData {
++                entry: test_entry(),
++                entry_type: test_entry_type(),
++            }),
++            warrants: vec![],
++        };
++        assert!(super::wire_entry_ops_to_record(&entry_ops).is_null());
++
++        let base = AnyLinkableHash::from(EntryHash::from_raw_32(vec![1; 32]));
++        let link = test_signed_create_link(0, vec![0xde], base.clone());
++        let ops = holochain_types::link::WireLinkOps {
++            creates: vec![Judged::none(link.data)],
++            deletes: vec![],
++            warrants: vec![],
++        };
++        assert!(wire_link_ops_to_links(&ops, &base, None).is_empty());
++    }
++
+     fn test_agent() -> AgentPubKey {
+         AgentPubKey::from_raw_32(vec![1; 32])
+     }
+diff --git a/src/routes/mod.rs b/src/routes/mod.rs
+index 17dd4dfe80879d09f5972a2c862a20f5317e2a62..ff3b751e359f053d7cd21aec3b89bcc22a70e8b1 100644
+--- a/src/routes/mod.rs
++++ b/src/routes/mod.rs
+@@ -12,6 +12,7 @@
+ pub mod dht;
+ pub mod health;
+ pub mod kitsune;
++pub mod private_role;
+ pub mod publish;
+ pub mod test_signal;
+ pub mod websocket;
+diff --git a/src/routes/private_role.rs b/src/routes/private_role.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..93ae6c8ac901a976a9c3164734bc47564c8311a6
+--- /dev/null
++++ b/src/routes/private_role.rs
+@@ -0,0 +1,686 @@
++//! Restricted, ephemeral and ciphertext-only role relay. No zome execution.
++use crate::agent_proxy::WsSender;
++use crate::auth::Capability;
++use crate::service::AppState;
++use base64::Engine;
++use ed25519_dalek::{Signature, Verifier, VerifyingKey};
++use holochain_types::prelude::{ActionHash, AgentPubKey, DnaHash};
++use serde::{Deserialize, Serialize};
++use std::convert::TryFrom;
++use std::time::{SystemTime, UNIX_EPOCH};
++
++pub const MAX_FRAME_BYTES: usize = 8192;
++const MAX_CIPHERTEXT_BYTES: usize = 4096;
++const MAX_LIFETIME_MS: u64 = 60_000;
++const FUTURE_SKEW_MS: u64 = 30_000;
++const DOMAIN: &str = "imposter.h2hc.private-role.v1";
++const SIGN_PREFIX: &[u8] = b"IMPOSTER-H2HC-ROLE-SIGNED\0\x01";
++const AAD_PREFIX: &[u8] = b"IMPOSTER-H2HC-ROLE-AAD\0\x01";
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum RoleOperation {
++    Request,
++    Delivery,
++    Sabotage,
++    Kill,
++}
++impl RoleOperation {
++    pub fn capability(self) -> Capability {
++        match self {
++            Self::Request => Capability::GameRoleRequest,
++            Self::Delivery => Capability::GameRoleDeliver,
++            Self::Sabotage => Capability::GameSabotageRequest,
++            Self::Kill => Capability::GameKillRequest,
++        }
++    }
++    fn gameplay_ciphertext_len(self) -> Option<usize> {
++        match self {
++            Self::Sabotage => Some(121),
++            Self::Kill => Some(129),
++            Self::Request | Self::Delivery => None,
++        }
++    }
++
++    fn byte(self) -> u8 {
++        match self {
++            Self::Request => 1,
++            Self::Delivery => 2,
++            Self::Sabotage => 3,
++            Self::Kill => 4,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct RoleEnvelope {
++    pub version: u8,
++    pub domain: String,
++    pub dna_hash: String,
++    pub sender_agent: String,
++    pub recipient_agent: String,
++    pub role_commit: String,
++    pub seat: u16,
++    pub recipient_key_id: String,
++    pub recipient_key_epoch: u64,
++    pub message_id: String,
++    pub created_at_ms: u64,
++    pub expires_at_ms: u64,
++    #[serde(default)]
++    pub in_reply_to: Option<String>,
++    pub hpke_enc: String,
++    pub ciphertext: String,
++}
++
++pub struct VerifiedRole {
++    pub dna: DnaHash,
++    pub sender: AgentPubKey,
++    pub recipient: AgentPubKey,
++}
++
++fn raw_hash(s: &str) -> Result<[u8; 39], &'static str> {
++    let data = s.strip_prefix('u').ok_or("hash_encoding")?;
++    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
++        .decode(data)
++        .map_err(|_| "hash_encoding")?;
++    bytes.try_into().map_err(|_| "hash_size")
++}
++fn hex16(s: &str) -> Result<[u8; 16], &'static str> {
++    if s.len() != 32
++        || !s
++            .bytes()
++            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
++    {
++        return Err("invalid_identifier");
++    }
++    let b = hex::decode(s).map_err(|_| "invalid_identifier")?;
++    b.try_into().map_err(|_| "invalid_identifier")
++}
++fn b64(s: &str, min: usize, max: usize) -> Result<Vec<u8>, &'static str> {
++    if s.len() > max.div_ceil(3) * 4 + 4 {
++        return Err("payload_size");
++    }
++    let decoded = base64::engine::general_purpose::STANDARD
++        .decode(s)
++        .map_err(|_| "base64")?;
++    if decoded.len() < min
++        || decoded.len() > max
++        || base64::engine::general_purpose::STANDARD.encode(&decoded) != s
++    {
++        return Err("payload_size");
++    }
++    Ok(decoded)
++}
++fn now_ms() -> Result<u64, &'static str> {
++    let ms = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_err(|_| "clock")?
++        .as_millis();
++    u64::try_from(ms).map_err(|_| "clock")
++}
++
++impl RoleEnvelope {
++    // Fixed-length, typed, byte-for-byte canonical header. Never sign JSON.
++    fn header(&self, op: RoleOperation) -> Result<Vec<u8>, &'static str> {
++        if self.version != 1 || self.domain != DOMAIN {
++            return Err("version_or_domain");
++        }
++        // A request cannot be a reply; a delivery may bind to one request ID.
++        if op != RoleOperation::Delivery && self.in_reply_to.is_some() {
++            return Err("invalid_reply_reference");
++        }
++        // JavaScript HWC represents epochs as safe integers; no silent JSON rounding.
++        if self.recipient_key_epoch == 0 || self.recipient_key_epoch > 9_007_199_254_740_991 {
++            return Err("invalid_key_epoch");
++        }
++        let dna = DnaHash::try_from(self.dna_hash.as_str()).map_err(|_| "dna_hash")?;
++        let sender =
++            AgentPubKey::try_from(self.sender_agent.as_str()).map_err(|_| "sender_agent")?;
++        let recipient =
++            AgentPubKey::try_from(self.recipient_agent.as_str()).map_err(|_| "recipient_agent")?;
++        let commit = ActionHash::try_from(self.role_commit.as_str()).map_err(|_| "role_commit")?;
++        if dna.to_string() != self.dna_hash
++            || sender.to_string() != self.sender_agent
++            || recipient.to_string() != self.recipient_agent
++            || commit.to_string() != self.role_commit
++        {
++            return Err("noncanonical_hash");
++        }
++        let mut out = Vec::with_capacity(250);
++        out.push(op.byte());
++        out.extend_from_slice(&raw_hash(&self.dna_hash)?);
++        out.extend_from_slice(&raw_hash(&self.sender_agent)?);
++        out.extend_from_slice(&raw_hash(&self.recipient_agent)?);
++        out.extend_from_slice(&raw_hash(&self.role_commit)?);
++        out.extend_from_slice(&self.seat.to_be_bytes());
++        out.extend_from_slice(&hex16(&self.recipient_key_id)?);
++        out.extend_from_slice(&self.recipient_key_epoch.to_be_bytes());
++        out.extend_from_slice(&hex16(&self.message_id)?);
++        out.extend_from_slice(&self.created_at_ms.to_be_bytes());
++        out.extend_from_slice(&self.expires_at_ms.to_be_bytes());
++        match &self.in_reply_to {
++            None => out.push(0),
++            Some(id) => {
++                out.push(1);
++                out.extend_from_slice(&hex16(id)?);
++            }
++        }
++        Ok(out)
++    }
++    pub fn aad_bytes(&self, op: RoleOperation) -> Result<Vec<u8>, &'static str> {
++        let mut b = AAD_PREFIX.to_vec();
++        b.extend_from_slice(&self.header(op)?);
++        Ok(b)
++    }
++    pub fn signed_bytes(&self, op: RoleOperation) -> Result<Vec<u8>, &'static str> {
++        let mut b = SIGN_PREFIX.to_vec();
++        b.extend_from_slice(&self.header(op)?);
++        b.extend_from_slice(&b64(&self.hpke_enc, 32, 32)?);
++        let ciphertext = b64(&self.ciphertext, 16, MAX_CIPHERTEXT_BYTES)?;
++        b.extend_from_slice(
++            &u32::try_from(ciphertext.len())
++                .map_err(|_| "payload_size")?
++                .to_be_bytes(),
++        );
++        b.extend_from_slice(&ciphertext);
++        Ok(b)
++    }
++    pub fn verify(&self, op: RoleOperation, sig_b64: &str) -> Result<VerifiedRole, &'static str> {
++        let now = now_ms()?;
++        if self.created_at_ms > now.saturating_add(FUTURE_SKEW_MS)
++            || self.expires_at_ms <= now
++            || self.expires_at_ms <= self.created_at_ms
++            || self.expires_at_ms - self.created_at_ms > MAX_LIFETIME_MS
++        {
++            return Err("expired_or_invalid_time");
++        }
++        let dna = DnaHash::try_from(self.dna_hash.as_str()).map_err(|_| "dna_hash")?;
++        let sender =
++            AgentPubKey::try_from(self.sender_agent.as_str()).map_err(|_| "sender_agent")?;
++        let recipient =
++            AgentPubKey::try_from(self.recipient_agent.as_str()).map_err(|_| "recipient_agent")?;
++        if let Some(len) = op.gameplay_ciphertext_len() {
++            if self.expires_at_ms - self.created_at_ms > 10_000
++                || self.created_at_ms > now.saturating_add(1000)
++                || sender == recipient
++                || self.seat >= 64
++                || b64(&self.ciphertext, len, len).is_err()
++            {
++                return Err("invalid_gameplay_envelope");
++            }
++        }
++        let sig = Signature::from_slice(&b64(sig_b64, 64, 64)?).map_err(|_| "signature")?;
++        let key =
++            VerifyingKey::from_bytes(sender.get_raw_32().try_into().map_err(|_| "sender_key")?)
++                .map_err(|_| "sender_key")?;
++        key.verify(&self.signed_bytes(op)?, &sig)
++            .map_err(|_| "signature")?;
++        Ok(VerifiedRole {
++            dna,
++            sender,
++            recipient,
++        })
++    }
++}
++
++pub struct RoleSocketContext<'a> {
++    pub agent: Option<&'a AgentPubKey>,
++    pub token: Option<&'a str>,
++    pub wire: &'a WsSender,
++    pub registrations: &'a [(DnaHash, AgentPubKey)],
++}
++
++pub async fn queue_role(
++    app: &AppState,
++    socket: RoleSocketContext<'_>,
++    envelope: RoleEnvelope,
++    signature: String,
++    op: RoleOperation,
++) -> Result<String, &'static str> {
++    // Production authentication is mandatory even when the service runs in dev mode.
++    let store = app.auth_store.as_ref().ok_or("authentication_required")?;
++    let verified = envelope.verify(op, &signature)?;
++    if socket.agent != Some(&verified.sender)
++        || !socket
++            .registrations
++            .contains(&(verified.dna.clone(), verified.sender.clone()))
++    {
++        return Err("sender_cell");
++    }
++    let token = socket.token.ok_or("authentication_required")?;
++    let sender = store
++        .validate_session(token)
++        .await
++        .ok_or("sender_session")?;
++    if sender.agent_pubkey != verified.sender
++        || !sender.has_dna(&verified.dna)
++        || !sender.has_capability(op.capability())
++    {
++        return Err("sender_permission");
++    }
++    if !store.is_agent_allowed(&verified.sender).await
++        || !store.is_agent_allowed(&verified.recipient).await
++    {
++        return Err("revoked_or_unknown_agent");
++    }
++    if op.gameplay_ciphertext_len().is_some() && !store.allow_gameplay_frame(&verified.sender).await
++    {
++        return Err("gameplay_rate_limited");
++    }
++    if !app
++        .agent_proxy
++        .is_registered(&verified.dna, &verified.recipient)
++        .await
++    {
++        return Err("recipient_offline");
++    }
++    let id = envelope.message_id.clone();
++    let message = match op {
++        RoleOperation::Request => super::websocket::ServerMessage::RoleRequestV1 {
++            envelope,
++            signature,
++            origin_token: token.to_string(),
++            origin_wire: socket.wire.clone(),
++        },
++        RoleOperation::Kill => super::websocket::ServerMessage::KillRequestV1 {
++            envelope,
++            signature,
++            origin_token: token.to_string(),
++            origin_wire: socket.wire.clone(),
++        },
++        RoleOperation::Sabotage => super::websocket::ServerMessage::SabotageRequestV1 {
++            envelope,
++            signature,
++            origin_token: token.to_string(),
++            origin_wire: socket.wire.clone(),
++        },
++        RoleOperation::Delivery => super::websocket::ServerMessage::RoleDeliveryV1 {
++            envelope,
++            signature,
++            origin_token: token.to_string(),
++            origin_wire: socket.wire.clone(),
++        },
++    };
++    if !app
++        .agent_proxy
++        .send_signal(&verified.dna, &verified.recipient, message)
++        .await
++    {
++        return Err("recipient_unavailable");
++    }
++    Ok(id) // queued, NOT delivered, decrypted, applied or persisted
++}
++
++pub async fn can_dispatch(
++    app: &AppState,
++    recipient_token: &str,
++    recipient_wire: &WsSender,
++    origin_token: &str,
++    origin_wire: &WsSender,
++    envelope: &RoleEnvelope,
++    op: RoleOperation,
++) -> bool {
++    let Some(store) = &app.auth_store else {
++        return false;
++    };
++    let Ok(dna) = DnaHash::try_from(envelope.dna_hash.as_str()) else {
++        return false;
++    };
++    let Ok(sender) = AgentPubKey::try_from(envelope.sender_agent.as_str()) else {
++        return false;
++    };
++    let Ok(recipient) = AgentPubKey::try_from(envelope.recipient_agent.as_str()) else {
++        return false;
++    };
++    let (Some(origin), Some(target)) = (
++        store.validate_session(origin_token).await,
++        store.validate_session(recipient_token).await,
++    ) else {
++        return false;
++    };
++    if origin.agent_pubkey != sender
++        || target.agent_pubkey != recipient
++        || !origin.has_dna(&dna)
++        || !target.has_dna(&dna)
++        || !origin.has_capability(op.capability())
++        || (op.gameplay_ciphertext_len().is_some()
++            && !target.has_capability(Capability::GameRoleDeliver))
++        || !store.is_agent_allowed(&sender).await
++        || !store.is_agent_allowed(&recipient).await
++        || !app
++            .agent_proxy
++            .is_current_sender(&dna, &recipient, recipient_wire)
++            .await
++        || !app
++            .agent_proxy
++            .is_current_sender(&dna, &sender, origin_wire)
++            .await
++    {
++        return false;
++    }
++    now_ms().is_ok_and(|ms| ms < envelope.expires_at_ms)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn canonical_bytes_are_domain_separated() {
++        assert_ne!(SIGN_PREFIX, AAD_PREFIX);
++        assert_ne!(
++            RoleOperation::Request.byte(),
++            RoleOperation::Delivery.byte()
++        );
++    }
++    #[test]
++    fn bad_hash_or_size_rejected() {
++        assert!(raw_hash("uAAAA").is_err());
++        assert!(hex16("ABCDEF0123456789ABCDEF0123456789").is_err());
++        assert!(b64("AA==", 16, 4096).is_err());
++        assert!(b64("not_base64", 32, 32).is_err());
++        // A zero-epoch key or non-null request correlation must fail before signing.
++        let mut env = RoleEnvelope {
++            version: 1,
++            domain: DOMAIN.into(),
++            dna_hash: DnaHash::from_raw_32(vec![5; 32]).to_string(),
++            sender_agent: AgentPubKey::from_raw_32(vec![27; 32]).to_string(),
++            recipient_agent: AgentPubKey::from_raw_32(vec![28; 32]).to_string(),
++            role_commit: ActionHash::from_raw_32(vec![88; 32]).to_string(),
++            seat: 1,
++            recipient_key_id: "11".repeat(16),
++            recipient_key_epoch: 1,
++            message_id: "22".repeat(16),
++            created_at_ms: 1_700_000_000_000,
++            expires_at_ms: 1_700_000_030_000,
++            in_reply_to: None,
++            hpke_enc: base64::engine::general_purpose::STANDARD.encode([0u8; 32]),
++            ciphertext: base64::engine::general_purpose::STANDARD.encode([0u8; 16]),
++        };
++        assert!(env.header(RoleOperation::Request).is_ok());
++        assert_ne!(
++            env.signed_bytes(RoleOperation::Request).unwrap(),
++            env.signed_bytes(RoleOperation::Sabotage).unwrap()
++        );
++        assert_ne!(
++            env.aad_bytes(RoleOperation::Delivery).unwrap(),
++            env.aad_bytes(RoleOperation::Sabotage).unwrap()
++        );
++        env.in_reply_to = Some("33".repeat(16));
++        assert_eq!(
++            env.header(RoleOperation::Request).unwrap_err(),
++            "invalid_reply_reference"
++        );
++        assert!(env.header(RoleOperation::Delivery).is_ok());
++        assert_eq!(
++            env.header(RoleOperation::Sabotage).unwrap_err(),
++            "invalid_reply_reference"
++        );
++        env.recipient_key_epoch = 0;
++        assert_eq!(
++            env.header(RoleOperation::Delivery).unwrap_err(),
++            "invalid_key_epoch"
++        );
++    }
++
++    #[tokio::test]
++    async fn gameplay_frames_bind_operation_and_budget_by_identity() {
++        use ed25519_dalek::{Signer, SigningKey};
++
++        let key = SigningKey::from_bytes(&[27; 32]);
++        let sender = AgentPubKey::from_raw_32(key.verifying_key().to_bytes().to_vec());
++        let recipient = AgentPubKey::from_raw_32(vec![28; 32]);
++        let now = now_ms().unwrap();
++        let mut frame = RoleEnvelope {
++            version: 1,
++            domain: DOMAIN.to_string(),
++            dna_hash: DnaHash::from_raw_32(vec![5; 32]).to_string(),
++            sender_agent: sender.to_string(),
++            recipient_agent: recipient.to_string(),
++            role_commit: ActionHash::from_raw_32(vec![88; 32]).to_string(),
++            seat: 1,
++            recipient_key_id: "11".repeat(16),
++            recipient_key_epoch: 1,
++            message_id: "22".repeat(16),
++            created_at_ms: now,
++            expires_at_ms: now + 10_000,
++            in_reply_to: None,
++            hpke_enc: base64::engine::general_purpose::STANDARD.encode([0u8; 32]),
++            ciphertext: base64::engine::general_purpose::STANDARD.encode([0u8; 129]),
++        };
++        let signature = base64::engine::general_purpose::STANDARD.encode(
++            key.sign(&frame.signed_bytes(RoleOperation::Kill).unwrap())
++                .to_bytes(),
++        );
++        assert!(frame.verify(RoleOperation::Kill, &signature).is_ok());
++        assert!(frame.verify(RoleOperation::Delivery, &signature).is_err());
++        assert!(frame.verify(RoleOperation::Sabotage, &signature).is_err());
++        frame.ciphertext = base64::engine::general_purpose::STANDARD.encode([0u8; 121]);
++        assert!(frame.verify(RoleOperation::Kill, &signature).is_err());
++        let signature = base64::engine::general_purpose::STANDARD.encode(
++            key.sign(&frame.signed_bytes(RoleOperation::Sabotage).unwrap())
++                .to_bytes(),
++        );
++        assert!(frame.verify(RoleOperation::Sabotage, &signature).is_ok());
++
++        let store = crate::auth::AuthStore::new();
++        for _ in 0..4 {
++            assert!(store.allow_gameplay_frame(&sender).await);
++        }
++        assert!(!store.clone().allow_gameplay_frame(&sender).await);
++        assert!(store.allow_gameplay_frame(&recipient).await);
++    }
++
++    #[tokio::test]
++    async fn pending_revocation_drops_stale_role_and_keeps_third_identity() {
++        use crate::agent_proxy::AgentProxyManager;
++        use crate::auth::{AllowedAgent, AuthStore};
++        use crate::config::Configuration;
++        use crate::routes::kitsune::KitsuneState;
++        use std::collections::HashSet;
++        use std::sync::Arc;
++        use tokio::sync::mpsc;
++
++        let dna = DnaHash::from_raw_32(vec![5; 32]);
++        let a = AgentPubKey::from_raw_32(vec![27; 32]);
++        let b = AgentPubKey::from_raw_32(vec![28; 32]);
++        let c = AgentPubKey::from_raw_32(vec![29; 32]);
++        let auth = AuthStore::new();
++        for (agent, caps) in [
++            (a.clone(), vec![Capability::GameRoleDeliver]),
++            (b.clone(), vec![Capability::GameRoleRequest]),
++            (c.clone(), vec![Capability::GameRoleRequest]),
++        ] {
++            auth.add_agent(AllowedAgent {
++                agent_pubkey: agent,
++                capabilities: caps.into_iter().collect::<HashSet<_>>(),
++                label: None,
++            })
++            .await;
++        }
++        let old_a = auth.create_session(&a).await.unwrap();
++        let token_b = auth.create_session(&b).await.unwrap();
++        let token_c = auth.create_session(&c).await.unwrap();
++        for agent in [&a, &b, &c] {
++            auth.register_dna_for_agent(agent, &dna).await;
++        }
++        let proxy = AgentProxyManager::new();
++        let (recipient_tx, _recipient_rx) = mpsc::channel(8);
++        proxy
++            .register(dna.clone(), b.clone(), recipient_tx.clone())
++            .await;
++        let (origin_tx, _origin_rx) = mpsc::channel(8);
++        proxy
++            .register(dna.clone(), a.clone(), origin_tx.clone())
++            .await;
++        let app = AppState {
++            configuration: Configuration::default(),
++            agent_proxy: proxy,
++            gateway_kitsune: None,
++            kitsune_state: Arc::new(KitsuneState {
++                enabled: false,
++                bootstrap_url: None,
++                relay_url: None,
++                kitsune: None,
++            }),
++            app_conn: None,
++            temp_op_store: None,
++            dht_query: None,
++            auth_store: Some(auth.clone()),
++        };
++        let now = now_ms().unwrap();
++        let env = RoleEnvelope {
++            version: 1,
++            domain: DOMAIN.into(),
++            dna_hash: dna.to_string(),
++            sender_agent: a.to_string(),
++            recipient_agent: b.to_string(),
++            role_commit: ActionHash::from_raw_32(vec![88; 32]).to_string(),
++            seat: 1,
++            recipient_key_id: "11".repeat(16),
++            recipient_key_epoch: 1,
++            message_id: "22".repeat(16),
++            created_at_ms: now,
++            expires_at_ms: now + 30_000,
++            in_reply_to: None,
++            hpke_enc: "AA==".into(),
++            ciphertext: "AA==".into(),
++        };
++        assert!(
++            can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                old_a.as_str(),
++                &origin_tx,
++                &env,
++                RoleOperation::Delivery
++            )
++            .await
++        );
++        assert!(
++            !can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                old_a.as_str(),
++                &origin_tx,
++                &env,
++                RoleOperation::Request
++            )
++            .await
++        );
++        let mut wrong_dna = env.clone();
++        wrong_dna.dna_hash = DnaHash::from_raw_32(vec![6; 32]).to_string();
++        assert!(
++            !can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                old_a.as_str(),
++                &origin_tx,
++                &wrong_dna,
++                RoleOperation::Delivery
++            )
++            .await
++        );
++        let mut wrong_recipient = env.clone();
++        wrong_recipient.recipient_agent = c.to_string();
++        assert!(
++            !can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                old_a.as_str(),
++                &origin_tx,
++                &wrong_recipient,
++                RoleOperation::Delivery
++            )
++            .await
++        );
++
++        // Connection replacement is NOT a license to deliver an older frame,
++        // even while the original bearer still validates.
++        let (replacement_tx, _replacement_rx) = mpsc::channel(8);
++        app.agent_proxy
++            .register(dna.clone(), a.clone(), replacement_tx)
++            .await;
++        assert!(
++            !can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                old_a.as_str(),
++                &origin_tx,
++                &env,
++                RoleOperation::Delivery
++            )
++            .await
++        );
++        app.agent_proxy
++            .register(dna.clone(), a.clone(), origin_tx.clone())
++            .await;
++
++        // Deterministic race: an in-flight private dispatch holds exactly the
++        // same gate as administrative revocation. No old lease survives release.
++        let hold = auth.role_dispatch_gate().lock_owned().await;
++        let revoker = {
++            let store = auth.clone();
++            let target = a.clone();
++            tokio::spawn(async move { store.remove_agent(&target).await })
++        };
++        tokio::task::yield_now().await;
++        assert!(
++            !revoker.is_finished(),
++            "revocation must serialize after the pending send"
++        );
++        drop(hold);
++        assert!(revoker.await.unwrap());
++        assert!(
++            !can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                old_a.as_str(),
++                &origin_tx,
++                &env,
++                RoleOperation::Delivery
++            )
++            .await
++        );
++        assert!(auth.validate_session(token_b.as_str()).await.is_some());
++        assert!(auth.validate_session(token_c.as_str()).await.is_some());
++
++        auth.add_agent(AllowedAgent {
++            agent_pubkey: a.clone(),
++            capabilities: HashSet::from([Capability::GameRoleDeliver]),
++            label: None,
++        })
++        .await;
++        let fresh_a = auth.create_session(&a).await.unwrap();
++        auth.register_dna_for_agent(&a, &dna).await;
++        assert!(
++            !can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                old_a.as_str(),
++                &origin_tx,
++                &env,
++                RoleOperation::Delivery
++            )
++            .await
++        );
++        assert!(
++            can_dispatch(
++                &app,
++                token_b.as_str(),
++                &recipient_tx,
++                fresh_a.as_str(),
++                &origin_tx,
++                &env,
++                RoleOperation::Delivery
++            )
++            .await
++        );
++    }
++}
+diff --git a/src/routes/publish.rs b/src/routes/publish.rs
+index 22fc18941d8d2f646d68ccf1707693c23fc3ee00..9b19d2bf12e3415683419ebdbb8cac35ada867f6 100644
+--- a/src/routes/publish.rs
++++ b/src/routes/publish.rs
+@@ -3,12 +3,15 @@
+ //! Allows zero-arc browser agents to publish their source chain data
+ //! to the DHT via the gateway.
+ 
++use crate::auth::AuthContext;
+ use crate::error::{LinkerError, LinkerResult};
+ use crate::service::AppState;
+ use axum::extract::{Path, State};
++use axum::Extension;
+ use axum::Json;
+ use bytes::Bytes;
+-use holochain_types::prelude::{DhtOp, DnaHash, ExternIO};
++use ed25519_dalek::{Signature as Ed25519Signature, Verifier, VerifyingKey};
++use holochain_types::prelude::{ActionData, AgentPubKey, DhtOp, DnaHash, ExternIO, SignedAction};
+ use kitsune2_api::OpId;
+ use serde::{Deserialize, Serialize};
+ use tracing::{debug, info, warn};
+@@ -29,7 +32,7 @@ pub struct PublishPath {
+ pub struct SignedDhtOp {
+     /// The serialized DhtOp (msgpack encoded, base64 string).
+     pub op_data: String,
+-    /// The signature over the op's action hash.
++    /// Signature over the native-serialized Action bytes (NOT its hash).
+     pub signature: String,
+ }
+ 
+@@ -105,6 +108,7 @@ pub struct PublishResponse {
+ pub async fn dht_publish(
+     Path(path): Path<PublishPath>,
+     State(state): State<AppState>,
++    auth_context: Option<Extension<AuthContext>>,
+     Json(body): Json<PublishRequest>,
+ ) -> LinkerResult<Json<PublishResponse>> {
+     // Parse DNA hash
+@@ -122,9 +126,23 @@ pub async fn dht_publish(
+     let mut failed = 0;
+     let mut processed_ops: Vec<ProcessedOp> = Vec::new();
+ 
+-    // Phase 1: Store all ops in TempOpStore
++    // Phase 1: Store only authenticated, signed ops. When auth is active,
++    // the middleware must provide a verified session owner and registered DNA.
++    let expected_author = if state.auth_store.is_some() {
++        let auth = auth_context.as_ref().ok_or_else(|| {
++            LinkerError::RequestMalformed("Missing authenticated publish context".into())
++        })?;
++        if !auth.0.has_dna(&dna_hash) {
++            return Err(LinkerError::RequestMalformed(
++                "DNA not in session scope".into(),
++            ));
++        }
++        Some(&auth.0.agent_pubkey)
++    } else {
++        None // Only possible when explicit loopback development mode is enabled.
++    };
+     for signed_op in &body.ops {
+-        match process_signed_op(&dna_hash, signed_op, &state).await {
++        match process_signed_op(&dna_hash, signed_op, &state, expected_author).await {
+             Ok(processed) => {
+                 queued += 1;
+                 processed_ops.push(processed);
+@@ -237,6 +255,7 @@ async fn process_signed_op(
+     dna_hash: &DnaHash,
+     signed_op: &SignedDhtOp,
+     state: &AppState,
++    expected_author: Option<&AgentPubKey>,
+ ) -> Result<ProcessedOp, LinkerError> {
+     use base64::Engine;
+ 
+@@ -277,6 +296,8 @@ async fn process_signed_op(
+     // Get the action from the op for validation
+     let action = chain_op.signed_action();
+     let author = action.author();
++    // Verify before TempOpStore. Signatures prove authorship, NOT integrity.
++    verify_signed_action(action, &sig_bytes, dna_hash, expected_author)?;
+ 
+     // Get the basis location for DHT routing
+     let basis = op.dht_basis();
+@@ -290,10 +311,6 @@ async fn process_signed_op(
+         "Validated DhtOp"
+     );
+ 
+-    // TODO: Verify signature matches the action hash
+-    // This requires computing the action hash and verifying with the author's public key
+-    // For MVP, we trust that the browser extension has correctly signed the op
+-
+     // Store the op in TempOpStore if available
+     let temp_op_store = state.temp_op_store.as_ref().ok_or_else(|| {
+         LinkerError::Internal("TempOpStore not configured - publishing not available".to_string())
+@@ -314,6 +331,222 @@ async fn process_signed_op(
+     Ok(ProcessedOp { op_id, basis_loc })
+ }
+ 
++/// Verify the same serialized Action bytes used by Holochain 0.7's
++/// AgentPubKeyExt::sign and sys_validate::verify_action_signature.
++/// The wrapper signature must agree with the DhtOp's embedded signature.
++/// The signer is Action::signer() rather than always author(), because
++/// CloseChain agent migrations have an intentional signer exception.
++fn verify_signed_action(
++    signed: &SignedAction,
++    wrapper_signature: &[u8],
++    dna_hash: &DnaHash,
++    expected_author: Option<&AgentPubKey>,
++) -> LinkerResult<()> {
++    let action = signed.data();
++    if expected_author.is_some_and(|author| action.author() != author) {
++        return Err(LinkerError::RequestMalformed(
++            "Published action author does not match authenticated agent".into(),
++        ));
++    }
++    if signed.signature().0.as_slice() != wrapper_signature {
++        return Err(LinkerError::RequestMalformed(
++            "Published wrapper signature does not match embedded action signature".into(),
++        ));
++    }
++    if let ActionData::Dna(dna) = &action.data {
++        if &dna.dna_hash != dna_hash {
++            return Err(LinkerError::RequestMalformed(
++                "DNA genesis action does not match publishing DNA".into(),
++            ));
++        }
++    }
++    let key_bytes: [u8; 32] = action
++        .signer()
++        .get_raw_32()
++        .try_into()
++        .map_err(|_| LinkerError::RequestMalformed("Malformed action signer".into()))?;
++    let key = VerifyingKey::from_bytes(&key_bytes)
++        .map_err(|_| LinkerError::RequestMalformed("Invalid action signer".into()))?;
++    let sig = Ed25519Signature::from_slice(wrapper_signature)
++        .map_err(|_| LinkerError::RequestMalformed("Malformed action signature".into()))?;
++    let bytes = holochain_serialized_bytes::encode(action)
++        .map_err(|e| LinkerError::RequestMalformed(format!("Cannot serialize action: {e}")))?;
++    key.verify(&bytes, &sig)
++        .map_err(|_| LinkerError::RequestMalformed("Invalid DHT action signature".into()))?;
++    Ok(())
++}
++
++#[cfg(test)]
++mod action_signature_security_tests {
++    use super::*;
++    use ed25519_dalek::{Signer, SigningKey};
++    use holochain_types::prelude::{
++        Action, ActionData, ActionHeader, DnaData, Signature, Timestamp,
++    };
++
++    fn signed_dna_action(key: &SigningKey, dna: &DnaHash) -> SignedAction {
++        let author = AgentPubKey::from_raw_32(key.verifying_key().to_bytes().to_vec());
++        let action = Action {
++            header: ActionHeader {
++                author,
++                timestamp: Timestamp::from_micros(100),
++                action_seq: 0,
++                prev_action: None,
++            },
++            data: ActionData::Dna(DnaData {
++                dna_hash: dna.clone(),
++            }),
++        };
++        let encoded = holochain_serialized_bytes::encode(&action).unwrap();
++        let signature = key.sign(&encoded);
++        SignedAction::new(action, Signature::from(signature.to_bytes()))
++    }
++
++    #[test]
++    fn valid_action_verifies_and_tampered_signature_fails_before_store() {
++        let key = SigningKey::from_bytes(&[17u8; 32]);
++        let dna = DnaHash::from_raw_36(vec![9u8; 36]);
++        let signed = signed_dna_action(&key, &dna);
++        let agent = signed.author().clone();
++        let valid = signed.signature().0.to_vec();
++        assert!(verify_signed_action(&signed, &valid, &dna, Some(&agent)).is_ok());
++        let mut malformed = valid.clone();
++        malformed.pop();
++        assert!(verify_signed_action(&signed, &malformed, &dna, Some(&agent)).is_err());
++        let mut modified = valid.clone();
++        modified[0] ^= 1;
++        assert!(verify_signed_action(&signed, &modified, &dna, Some(&agent)).is_err());
++        let forged_key = SigningKey::from_bytes(&[18u8; 32]);
++        let forged_sig =
++            forged_key.sign(&holochain_serialized_bytes::encode(signed.data()).unwrap());
++        let forged = SignedAction::new(
++            signed.data().clone(),
++            Signature::from(forged_sig.to_bytes()),
++        );
++        assert!(verify_signed_action(&forged, &forged_sig.to_bytes(), &dna, Some(&agent)).is_err());
++    }
++
++    #[test]
++    fn mismatched_dna_or_session_author_fails() {
++        let key = SigningKey::from_bytes(&[19u8; 32]);
++        let dna = DnaHash::from_raw_36(vec![3u8; 36]);
++        let other_dna = DnaHash::from_raw_36(vec![4u8; 36]);
++        let signed = signed_dna_action(&key, &dna);
++        let signature = signed.signature().0.to_vec();
++        let other_agent = AgentPubKey::from_raw_36(vec![5u8; 36]);
++        assert!(verify_signed_action(&signed, &signature, &other_dna, None).is_err());
++        assert!(verify_signed_action(&signed, &signature, &dna, Some(&other_agent)).is_err());
++    }
++    /// Known-good bytes emitted by the pinned Holochain 0.7 Rust fixture
++    /// generator (tests/validation_op_fixtures.rs), also pinned in HWC's
++    /// packages/core/test/serialization-fixtures.test.ts.
++    #[test]
++    fn native_holochain_07_dna_action_fixture_round_trips_exact_bytes() {
++        use base64::Engine;
++        let fixture = concat!(
++            "gqZoZWFkZXKEpmF1dGhvcsQnhCAkERERERERERERERERERERERERERER",
++            "ERERERERERERERH9Qa+3qXRpbWVzdGFtcM8ABg3XECEgAKphY3Rpb25f",
++            "c2VxAKtwcmV2X2FjdGlvbsCkZGF0YYKkdHlwZaNEbmGoZG5hX2hhc2jE",
++            "J4QtJJmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZOx7zCA==",
++        );
++        let bytes = base64::engine::general_purpose::STANDARD
++            .decode(fixture)
++            .unwrap();
++        let action: Action = holochain_serialized_bytes::decode(&bytes).unwrap();
++        assert!(matches!(&action.data, ActionData::Dna(_)));
++        assert_eq!(holochain_serialized_bytes::encode(&action).unwrap(), bytes);
++        assert_eq!(action.header.action_seq, 0);
++        assert_eq!(action.header.prev_action, None);
++    }
++
++    /// Positive and negative checks at the same boundary that writes TempOpStore.
++    #[tokio::test]
++    async fn invalid_action_never_reaches_buffer_valid_action_is_queued() {
++        use crate::agent_proxy::AgentProxyManager;
++        use crate::config::Configuration;
++        use crate::routes::kitsune::KitsuneState;
++        use crate::temp_op_store::TempOpStoreFactory;
++        use base64::Engine;
++        use holochain_types::prelude::ChainOp;
++        use std::sync::Arc;
++
++        let key = SigningKey::from_bytes(&[23u8; 32]);
++        let dna = DnaHash::from_raw_32(vec![7u8; 32]);
++        let signed = signed_dna_action(&key, &dna);
++        let agent = signed.data().author().clone();
++        let valid_op = DhtOp::from(ChainOp::AgentActivity(signed.clone()));
++        let serialized = holochain_serialized_bytes::encode(&valid_op).unwrap();
++        let make_payload = |sig: Vec<u8>| SignedDhtOp {
++            op_data: base64::engine::general_purpose::STANDARD.encode(&serialized),
++            signature: base64::engine::general_purpose::STANDARD.encode(sig),
++        };
++        let (_factory, temp_store) = TempOpStoreFactory::create();
++        let state = AppState {
++            configuration: Configuration::default(),
++            agent_proxy: AgentProxyManager::new(),
++            gateway_kitsune: None,
++            kitsune_state: Arc::new(KitsuneState {
++                enabled: false,
++                bootstrap_url: None,
++                relay_url: None,
++                kitsune: None,
++            }),
++            app_conn: None,
++            temp_op_store: Some(temp_store.clone()),
++            dht_query: None,
++            auth_store: None,
++        };
++        let real_sig = signed.signature().0.to_vec();
++        let attacker = SigningKey::from_bytes(&[24u8; 32]);
++        let bad_sig = attacker.sign(&holochain_serialized_bytes::encode(signed.data()).unwrap());
++        let forged_signed =
++            SignedAction::new(signed.data().clone(), Signature::from(bad_sig.to_bytes()));
++        let forged_op = DhtOp::from(ChainOp::AgentActivity(forged_signed));
++        let forged_payload = SignedDhtOp {
++            op_data: base64::engine::general_purpose::STANDARD
++                .encode(holochain_serialized_bytes::encode(&forged_op).unwrap()),
++            signature: base64::engine::general_purpose::STANDARD.encode(bad_sig.to_bytes()),
++        };
++        assert!(
++            process_signed_op(&dna, &forged_payload, &state, Some(&agent))
++                .await
++                .is_err()
++        );
++        assert_eq!(
++            temp_store.op_count().await,
++            0,
++            "forged op reached TempOpStore"
++        );
++
++        let mut tampered_wrapper = real_sig.clone();
++        tampered_wrapper[0] ^= 1;
++        assert!(
++            process_signed_op(&dna, &make_payload(tampered_wrapper), &state, Some(&agent))
++                .await
++                .is_err()
++        );
++        assert_eq!(temp_store.op_count().await, 0);
++
++        let wrong_dna = DnaHash::from_raw_32(vec![8u8; 32]);
++        assert!(process_signed_op(
++            &wrong_dna,
++            &make_payload(real_sig.clone()),
++            &state,
++            Some(&agent)
++        )
++        .await
++        .is_err());
++        assert_eq!(temp_store.op_count().await, 0);
++
++        assert!(
++            process_signed_op(&dna, &make_payload(real_sig), &state, Some(&agent))
++                .await
++                .is_ok()
++        );
++        assert_eq!(temp_store.op_count().await, 1);
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/src/routes/websocket.rs b/src/routes/websocket.rs
+index e681c182521a84c603226fd30c53a15ce0c2a88f..ce98cc914c2c2cec72d0ccb9d8b3d6014d8dbb80 100644
+--- a/src/routes/websocket.rs
++++ b/src/routes/websocket.rs
+@@ -6,6 +6,7 @@
+ //! - Receive signals forwarded from the Holochain network
+ 
+ use crate::agent_proxy::WsSender;
++use crate::routes::private_role::{self, RoleEnvelope, RoleOperation};
+ use crate::service::AppState;
+ use axum::{
+     extract::{
+@@ -21,8 +22,9 @@ use holochain_types::prelude::{AgentPubKey, DnaHash};
+ use rand::Rng;
+ use serde::{Deserialize, Serialize};
+ use std::convert::TryFrom;
+-use std::time::Instant;
+-use tokio::sync::mpsc;
++use std::sync::Arc;
++use std::time::{Duration, Instant};
++use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
+ use tokio::time::interval;
+ 
+ /// Messages sent from browser to gateway.
+@@ -66,6 +68,26 @@ pub enum ClientMessage {
+         /// Error message if signing failed.
+         error: Option<String>,
+     },
++    /// Restricted, signed and HPKE-encrypted; never a remote zome call.
++    RoleRequestV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++    },
++    /// A private, signed sabotage intent, routed with no zome/function selector.
++    SabotageRequestV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++    },
++    /// A private, signed kill intent, routed with no zome/function selector.
++    KillRequestV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++    },
++    /// Restricted host-to-seat ciphertext only.
++    RoleDeliveryV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++    },
+     /// Send remote signals to target agents via kitsune2.
+     SendRemoteSignal {
+         /// DNA hash (base64 encoded).
+@@ -132,6 +154,40 @@ pub enum ServerMessage {
+         /// Signal payload (base64 encoded msgpack).
+         signal: String,
+     },
++    /// Queued to an authenticated live socket, not an application receipt.
++    RoleQueuedV1 { message_id: String },
++    RoleRequestV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++        #[serde(skip_serializing)]
++        origin_token: String,
++        #[serde(skip_serializing)]
++        origin_wire: WsSender,
++    },
++    RoleDeliveryV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++        #[serde(skip_serializing)]
++        origin_token: String,
++        #[serde(skip_serializing)]
++        origin_wire: WsSender,
++    },
++    SabotageRequestV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++        #[serde(skip_serializing)]
++        origin_token: String,
++        #[serde(skip_serializing)]
++        origin_wire: WsSender,
++    },
++    KillRequestV1 {
++        envelope: RoleEnvelope,
++        signature: String,
++        #[serde(skip_serializing)]
++        origin_token: String,
++        #[serde(skip_serializing)]
++        origin_wire: WsSender,
++    },
+     /// Pong response to ping. Includes network peer count.
+     Pong {
+         /// Number of peers known to kitsune2 across all spaces.
+@@ -171,6 +227,8 @@ struct ConnectionState {
+     pending_challenge: Option<Vec<u8>>,
+     /// The authenticated agent (after successful challenge-response).
+     authenticated_agent: Option<AgentPubKey>,
++    // Token is NEVER serialized or sent on the recipient's wire.
++    session_token: Option<String>,
+ }
+ 
+ impl Default for ConnectionState {
+@@ -182,6 +240,7 @@ impl Default for ConnectionState {
+             pending_auth_agent: None,
+             pending_challenge: None,
+             authenticated_agent: None,
++            session_token: None,
+         }
+     }
+ }
+@@ -204,9 +263,96 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
+     // Channel for sending messages to the client
+     let (tx, mut rx) = mpsc::channel::<ServerMessage>(32);
+ 
+-    // Spawn task to forward messages from channel to WebSocket
+-    let send_task = tokio::spawn(async move {
+-        while let Some(msg) = rx.recv().await {
++    // Current *socket-specific* token; queued relays cannot follow reauth to a new socket.
++    let active_session = Arc::new(RwLock::new(None::<String>));
++    let active_session_send = active_session.clone();
++    let dispatch_app = state.clone();
++    let dispatch_sender = tx.clone();
++
++    // Subscribe BEFORE the first auth message to avoid missing a revoke
++    // that races with challenge verification or sender registration.
++    let mut revocation_events = state
++        .auth_store
++        .as_ref()
++        .map(|store| store.subscribe_revocations());
++    let (close_sender, mut close_receiver) = oneshot::channel::<()>();
++
++    // Only this task owns the WebSocket sender. A revocation asks it to
++    // transmit an actual Close frame, not merely drop an mpsc sender clone.
++    let mut send_task = tokio::spawn(async move {
++        loop {
++            let msg = tokio::select! {
++                biased;
++                _ = &mut close_receiver => {
++                    let _ = sender.send(Message::Close(None)).await;
++                    break;
++                }
++                msg = rx.recv() => msg,
++            };
++            let Some(msg) = msg else {
++                break;
++            };
++            // For queued private messages, the lock is held THROUGH the actual
++            // socket write, so an administrative remove cannot race between
++            // permission recheck and the wire send. The token is never serialized.
++            let _dispatch_guard = match &msg {
++                ServerMessage::RoleRequestV1 {
++                    envelope,
++                    origin_token,
++                    origin_wire,
++                    ..
++                }
++                | ServerMessage::RoleDeliveryV1 {
++                    envelope,
++                    origin_token,
++                    origin_wire,
++                    ..
++                }
++                | ServerMessage::SabotageRequestV1 {
++                    envelope,
++                    origin_token,
++                    origin_wire,
++                    ..
++                }
++                | ServerMessage::KillRequestV1 {
++                    envelope,
++                    origin_token,
++                    origin_wire,
++                    ..
++                } => {
++                    let Some(store) = dispatch_app.auth_store.as_ref() else {
++                        continue;
++                    };
++                    let guard = store.role_dispatch_gate().lock_owned().await;
++                    let op = if matches!(&msg, ServerMessage::RoleRequestV1 { .. }) {
++                        RoleOperation::Request
++                    } else if matches!(&msg, ServerMessage::SabotageRequestV1 { .. }) {
++                        RoleOperation::Sabotage
++                    } else if matches!(&msg, ServerMessage::KillRequestV1 { .. }) {
++                        RoleOperation::Kill
++                    } else {
++                        RoleOperation::Delivery
++                    };
++                    let Some(token) = active_session_send.read().await.clone() else {
++                        continue;
++                    };
++                    if !private_role::can_dispatch(
++                        &dispatch_app,
++                        &token,
++                        &dispatch_sender,
++                        origin_token,
++                        origin_wire,
++                        envelope,
++                        op,
++                    )
++                    .await
++                    {
++                        continue;
++                    }
++                    Some(guard)
++                }
++                _ => None,
++            };
+             let json = match serde_json::to_string(&msg) {
+                 Ok(j) => j,
+                 Err(e) => {
+@@ -214,7 +360,15 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
+                     continue;
+                 }
+             };
+-            if sender.send(Message::Text(json.into())).await.is_err() {
++            // A stalled socket cannot hold the administrative revoke lock forever.
++            if !matches!(
++                tokio::time::timeout(
++                    Duration::from_secs(2),
++                    sender.send(Message::Text(json.into()))
++                )
++                .await,
++                Ok(Ok(()))
++            ) {
+                 break;
+             }
+         }
+@@ -224,19 +378,52 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
+     let mut heartbeat = interval(heartbeat_interval);
+     let mut last_pong = Instant::now();
+ 
++    let mut revoked = false;
+     loop {
+         tokio::select! {
++            event = async {
++                match revocation_events.as_mut() {
++                    Some(rx) => rx.recv().await,
++                    None => std::future::pending().await,
++                }
++            }, if revocation_events.is_some() => {
++                let must_close = match event {
++                    Ok(agent) => conn_state.authenticated_agent.as_ref() == Some(&agent),
++                    Err(broadcast::error::RecvError::Lagged(_)) => {
++                        // A lagged receiver must fail closed if its agent was
++                        // revoked, rather than silently skipping a notification.
++                        if let (Some(store), Some(agent)) =
++                            (&state.auth_store, &conn_state.authenticated_agent)
++                        {
++                            !store.is_agent_allowed(agent).await
++                        } else {
++                            false
++                        }
++                    }
++                    Err(broadcast::error::RecvError::Closed) => true,
++                };
++                if must_close {
++                    revoked = true;
++                    break;
++                }
++            }
+             // Handle incoming messages
+             msg = receiver.next() => {
+                 match msg {
+                     Some(Ok(Message::Text(text))) => {
++                        if text.len() > private_role::MAX_FRAME_BYTES {
++                            let _ = tx.send(ServerMessage::Error {
++                                message: "frame_too_large".into(),
++                            }).await;
++                            continue;
++                        }
+                         conn_state.last_activity = Instant::now();
+                         // Update last_pong on any text message - proves client is alive
+                         last_pong = Instant::now();
+ 
+                         match serde_json::from_str::<ClientMessage>(&text) {
+                             Ok(client_msg) => {
+-                                tracing::debug!(?client_msg, "Received WebSocket message");
++                                tracing::debug!("Received WebSocket message");
+                                 let response = handle_client_message(
+                                     client_msg,
+                                     &mut conn_state,
+@@ -244,6 +431,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
+                                     &tx,
+                                 ).await;
+ 
++                                // Update only on signed authentication; never use an
++                                // unauthenticated client-provided session token.
++                                *active_session.write().await = conn_state.session_token.clone();
+                                 if let Some(resp) = response {
+                                     if tx.send(resp).await.is_err() {
+                                         break;
+@@ -294,12 +484,25 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
+         }
+     }
+ 
++    if revoked {
++        // Close the wire promptly before potentially slow peer cleanup.
++        let _ = close_sender.send(());
++        if tokio::time::timeout(Duration::from_secs(2), &mut send_task)
++            .await
++            .is_err()
++        {
++            send_task.abort();
++        }
++    } else {
++        send_task.abort();
++    }
++
+     // Cleanup: unregister all agents from the proxy manager
+-    state.agent_proxy.unregister_all(&tx).await;
++    let removed_registrations = state.agent_proxy.unregister_all(&tx).await;
+ 
+-    // If kitsune2 is configured, leave all agents from their spaces
++    // Only remove network agents whose registration this socket still owns.
+     if let Some(ref gateway_kitsune) = state.gateway_kitsune {
+-        for (dna_hash, agent_pubkey) in &conn_state.registrations {
++        for (dna_hash, agent_pubkey) in &removed_registrations {
+             gateway_kitsune.agent_leave(dna_hash, agent_pubkey).await;
+         }
+     }
+@@ -315,8 +518,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
+         auth_store.unregister_ws_sender(agent, &tx).await;
+     }
+ 
+-    // Wait for send task to complete
+-    send_task.abort();
++    // The sender task was closed or aborted above, before cleanup.
+ }
+ 
+ /// Handle a client message and return an optional response.
+@@ -328,6 +530,11 @@ async fn handle_client_message(
+ ) -> Option<ServerMessage> {
+     match msg {
+         ClientMessage::Auth { agent_pubkey } => {
++            if state.authenticated {
++                return Some(ServerMessage::AuthError {
++                    message: "Already authenticated: reconnect to change identity".into(),
++                });
++            }
+             handle_auth(agent_pubkey, state, app_state, sender).await
+         }
+ 
+@@ -375,22 +582,18 @@ async fn handle_client_message(
+                 }
+             };
+ 
+-            // When auth is enabled, verify the registered agent matches the authenticated agent
+-            if app_state.auth_store.is_some() {
+-                if let Some(ref auth_agent) = state.authenticated_agent {
+-                    if &agent != auth_agent {
+-                        return Some(ServerMessage::Error {
+-                            message: "Cannot register a different agent than authenticated"
+-                                .to_string(),
+-                        });
+-                    }
+-                }
++            // Always bind a registration to the socket's identity, including
++            // explicit insecure development mode.
++            if state.authenticated_agent.as_ref() != Some(&agent) {
++                return Some(ServerMessage::Error {
++                    message: "Cannot register a different agent than authenticated".into(),
++                });
+             }
+ 
+             // Check if already registered locally
+             let key = (dna.clone(), agent.clone());
+             if !state.registrations.contains(&key) {
+-                state.registrations.push(key);
++                state.registrations.push(key.clone());
+             }
+ 
+             // Register with agent proxy manager to receive signals
+@@ -399,11 +602,6 @@ async fn handle_client_message(
+                 .register(dna.clone(), agent.clone(), sender.clone())
+                 .await;
+ 
+-            // Register DNA in auth session so HTTP requests are scoped to this cell
+-            if let Some(ref auth_store) = app_state.auth_store {
+-                auth_store.register_dna_for_agent(&agent, &dna).await;
+-            }
+-
+             // If kitsune2 is configured, join the agent to the space
+             if let Some(ref gateway_kitsune) = app_state.gateway_kitsune {
+                 tracing::info!(
+@@ -413,20 +611,20 @@ async fn handle_client_message(
+                 );
+ 
+                 if let Err(e) = gateway_kitsune.agent_join(&dna, &agent).await {
+-                    tracing::warn!(
+-                        dna = %dna,
+-                        agent = %agent,
+-                        error = %e,
+-                        "Failed to join agent to kitsune2 space"
+-                    );
+-                } else {
+-                    tracing::info!(
+-                        dna = %dna,
+-                        agent = %agent,
+-                        "Successfully joined agent to kitsune2 space"
+-                    );
++                    state.registrations.retain(|r| r != &key);
++                    app_state
++                        .agent_proxy
++                        .unregister_owned(&dna, &agent, sender)
++                        .await;
++                    return Some(ServerMessage::Error {
++                        message: format!("Failed to join kitsune2 space: {e}"),
++                    });
+                 }
+             }
++            // Only grant HTTP DNA scope once the network registration succeeded.
++            if let Some(ref auth_store) = app_state.auth_store {
++                auth_store.register_dna_for_agent(&agent, &dna).await;
++            }
+ 
+             Some(ServerMessage::Registered {
+                 dna_hash,
+@@ -474,11 +672,19 @@ async fn handle_client_message(
+             };
+ 
+             let key = (dna.clone(), agent.clone());
++            if state.authenticated_agent.as_ref() != Some(&agent)
++                || !state.registrations.contains(&key)
++                || !app_state
++                    .agent_proxy
++                    .unregister_owned(&dna, &agent, sender)
++                    .await
++            {
++                return Some(ServerMessage::Error {
++                    message: "Cannot unregister a registration not owned by this connection".into(),
++                });
++            }
+             state.registrations.retain(|r| r != &key);
+ 
+-            // Unregister from agent proxy manager
+-            app_state.agent_proxy.unregister(&dna, &agent).await;
+-
+             // If kitsune2 is configured, leave the agent from the space
+             if let Some(ref gateway_kitsune) = app_state.gateway_kitsune {
+                 gateway_kitsune.agent_leave(&dna, &agent).await;
+@@ -490,6 +696,89 @@ async fn handle_client_message(
+             })
+         }
+ 
++        ClientMessage::RoleRequestV1 {
++            envelope,
++            signature,
++        } => {
++            let result = private_role::queue_role(
++                app_state,
++                private_role::RoleSocketContext {
++                    agent: state.authenticated_agent.as_ref(),
++                    token: state.session_token.as_deref(),
++                    wire: sender,
++                    registrations: &state.registrations,
++                },
++                envelope,
++                signature,
++                RoleOperation::Request,
++            )
++            .await;
++            Some(match result {
++                Ok(message_id) => ServerMessage::RoleQueuedV1 { message_id },
++                Err(code) => ServerMessage::Error {
++                    message: code.into(),
++                },
++            })
++        }
++
++        ClientMessage::RoleDeliveryV1 {
++            envelope,
++            signature,
++        } => {
++            let result = private_role::queue_role(
++                app_state,
++                private_role::RoleSocketContext {
++                    agent: state.authenticated_agent.as_ref(),
++                    token: state.session_token.as_deref(),
++                    wire: sender,
++                    registrations: &state.registrations,
++                },
++                envelope,
++                signature,
++                RoleOperation::Delivery,
++            )
++            .await;
++            Some(match result {
++                Ok(message_id) => ServerMessage::RoleQueuedV1 { message_id },
++                Err(code) => ServerMessage::Error {
++                    message: code.into(),
++                },
++            })
++        }
++
++        msg @ (ClientMessage::SabotageRequestV1 { .. } | ClientMessage::KillRequestV1 { .. }) => {
++            let (envelope, signature, op) = match msg {
++                ClientMessage::SabotageRequestV1 {
++                    envelope,
++                    signature,
++                } => (envelope, signature, RoleOperation::Sabotage),
++                ClientMessage::KillRequestV1 {
++                    envelope,
++                    signature,
++                } => (envelope, signature, RoleOperation::Kill),
++                _ => unreachable!("matched only explicit gameplay requests"),
++            };
++            let result = private_role::queue_role(
++                app_state,
++                private_role::RoleSocketContext {
++                    agent: state.authenticated_agent.as_ref(),
++                    token: state.session_token.as_deref(),
++                    wire: sender,
++                    registrations: &state.registrations,
++                },
++                envelope,
++                signature,
++                op,
++            )
++            .await;
++            Some(match result {
++                Ok(message_id) => ServerMessage::RoleQueuedV1 { message_id },
++                Err(code) => ServerMessage::Error {
++                    message: code.into(),
++                },
++            })
++        }
++
+         ClientMessage::Ping => {
+             let peer_count = if let Some(ref gw_kitsune) = app_state.gateway_kitsune {
+                 gw_kitsune.peer_count().await
+@@ -504,68 +793,79 @@ async fn handle_client_message(
+             signature,
+             error,
+         } => {
+-            // Deliver the signature response to the pending request
++            if !state.authenticated {
++                return Some(ServerMessage::Error {
++                    message: "Not authenticated".into(),
++                });
++            }
++            let Some(agent) = state.authenticated_agent.as_ref() else {
++                return Some(ServerMessage::Error {
++                    message: "Missing authenticated agent".into(),
++                });
++            };
+             let result = match (signature, error) {
+-                (Some(sig_b64), _) => {
+-                    // Decode the base64 signature
+-                    match base64::engine::general_purpose::STANDARD.decode(&sig_b64) {
+-                        Ok(sig_bytes) => Ok(bytes::Bytes::from(sig_bytes)),
+-                        Err(e) => Err(format!("Invalid signature encoding: {e}")),
++                (Some(encoded), _) => {
++                    match base64::engine::general_purpose::STANDARD.decode(&encoded) {
++                        Ok(bytes) if bytes.len() == 64 => Ok(bytes::Bytes::from(bytes)),
++                        _ => {
++                            return Some(ServerMessage::Error {
++                                message: "Invalid signing response signature".into(),
++                            })
++                        }
+                     }
+                 }
+-                (None, Some(err)) => Err(err),
+-                (None, None) => Err("No signature or error provided".to_string()),
++                (None, Some(reason)) => Err(reason),
++                _ => {
++                    return Some(ServerMessage::Error {
++                        message: "Missing signing response".into(),
++                    })
++                }
+             };
+-
+-            app_state
++            if !app_state
+                 .agent_proxy
+-                .deliver_signature(&request_id, result)
+-                .await;
+-
+-            // No response needed for sign_response
++                .deliver_signature(&request_id, agent, sender, result)
++                .await
++            {
++                return Some(ServerMessage::Error {
++                    message: "Unknown or unauthorized signing request".into(),
++                });
++            }
+             None
+         }
+ 
+-        ClientMessage::SendRemoteSignal { dna_hash, signals } => {
+-            // Check if authenticated
++        ClientMessage::SendRemoteSignal {
++            dna_hash,
++            signals: _,
++        } => {
+             if !state.authenticated {
+-                tracing::warn!("send_remote_signal received before authentication");
+                 return Some(ServerMessage::Error {
+-                    message: "Must authenticate before sending signals".to_string(),
++                    message: "Must authenticate before sending signals".into(),
+                 });
+             }
+-
+-            // Check if kitsune2 is enabled
+-            if let Some(ref gateway_kitsune) = app_state.gateway_kitsune {
+-                // Parse DNA hash from base64 string
+-                let dna = match DnaHash::try_from(dna_hash.as_str()) {
+-                    Ok(d) => d,
+-                    Err(e) => {
+-                        tracing::warn!(?e, dna = %dna_hash, "Invalid DNA hash in send_remote_signal");
+-                        return Some(ServerMessage::Error {
+-                            message: format!("Invalid DNA hash: {e:?}"),
+-                        });
+-                    }
+-                };
+-
+-                // Forward to kitsune2
+-                let signal_count = signals.len();
+-                let (success, failed) = gateway_kitsune.send_remote_signals(&dna, signals).await;
+-                tracing::info!(
+-                    total = signal_count,
+-                    success,
+-                    failed,
+-                    "send_remote_signal complete"
+-                );
+-
+-                // No response needed (fire-and-forget)
+-                None
+-            } else {
+-                tracing::warn!("send_remote_signal received but kitsune2 not enabled");
+-                Some(ServerMessage::Error {
+-                    message: "Remote signals not available (kitsune2 not enabled)".to_string(),
+-                })
++            let dna = match DnaHash::try_from(dna_hash.as_str()) {
++                Ok(dna) => dna,
++                Err(_) => {
++                    return Some(ServerMessage::Error {
++                        message: "Invalid DNA hash".into(),
++                    })
++                }
++            };
++            if !state
++                .registrations
++                .iter()
++                .any(|(d, a)| d == &dna && state.authenticated_agent.as_ref() == Some(a))
++            {
++                return Some(ServerMessage::Error {
++                    message: "No authenticated registration for signal DNA".into(),
++                });
+             }
++            // P0 fail-closed: do not emit unverified signals. HWC's existing
++            // incoming handler cannot prove signature/provenance/recipient.
++            // Restore this feature only with the Agent 2 verified wire contract.
++            Some(ServerMessage::Error {
++                message: "Remote signals disabled pending verified native-compatible protocol"
++                    .into(),
++            })
+         }
+     }
+ }
+@@ -589,8 +889,13 @@ async fn handle_auth(
+         }
+     };
+ 
+-    // If auth is disabled, auto-accept
++    // A configured, loopback-only escape hatch is required for dev auth bypass.
+     let Some(ref auth_store) = app_state.auth_store else {
++        if !app_state.configuration.allow_insecure_dev {
++            return Some(ServerMessage::AuthError {
++                message: "Authentication is required".into(),
++            });
++        }
+         state.authenticated = true;
+         state.authenticated_agent = Some(agent);
+         return Some(ServerMessage::AuthOk {
+@@ -694,6 +999,7 @@ async fn handle_auth_challenge_response(
+ 
+     state.authenticated = true;
+     state.authenticated_agent = Some(agent.clone());
++    state.session_token = Some(session_token.as_str().to_string());
+ 
+     tracing::info!("Auth OK for agent {}, session token issued", agent);
+ 
+@@ -705,6 +1011,241 @@ async fn handle_auth_challenge_response(
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::auth::{AllowedAgent, AuthStore};
++    use crate::config::Configuration;
++    use crate::routes::kitsune::KitsuneState;
++    use std::{collections::HashSet, sync::Arc};
++
++    fn security_test_app_state() -> AppState {
++        AppState {
++            configuration: Configuration {
++                admin_secret: Some("test-secret".to_owned()),
++                ..Default::default()
++            },
++            agent_proxy: crate::agent_proxy::AgentProxyManager::new(),
++            gateway_kitsune: None,
++            kitsune_state: Arc::new(KitsuneState {
++                enabled: false,
++                bootstrap_url: None,
++                relay_url: None,
++                kitsune: None,
++            }),
++            app_conn: None,
++            temp_op_store: None,
++            dht_query: None,
++            auth_store: Some(AuthStore::new()),
++        }
++    }
++
++    #[tokio::test]
++    async fn invalid_auth_challenge_signature_is_rejected() {
++        let app = security_test_app_state();
++        let key = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
++        let agent = AgentPubKey::from_raw_32(key.verifying_key().to_bytes().to_vec());
++        app.auth_store
++            .as_ref()
++            .unwrap()
++            .add_agent(AllowedAgent {
++                agent_pubkey: agent.clone(),
++                capabilities: HashSet::new(),
++                label: None,
++            })
++            .await;
++        let (tx, _rx) = mpsc::channel(4);
++        let mut state = ConnectionState::default();
++        assert!(matches!(
++            handle_client_message(
++                ClientMessage::Auth {
++                    agent_pubkey: agent.to_string()
++                },
++                &mut state,
++                &app,
++                &tx
++            )
++            .await,
++            Some(ServerMessage::AuthChallenge { .. })
++        ));
++        let malformed = base64::engine::general_purpose::STANDARD.encode([0u8; 64]);
++        assert!(matches!(
++            handle_client_message(
++                ClientMessage::AuthChallengeResponse {
++                    signature: malformed
++                },
++                &mut state,
++                &app,
++                &tx
++            )
++            .await,
++            Some(ServerMessage::AuthError { .. })
++        ));
++        assert!(!state.authenticated);
++        assert_eq!(app.agent_proxy.registration_count().await, 0);
++    }
++
++    #[tokio::test]
++    async fn valid_authentication_and_registration_succeed() {
++        use ed25519_dalek::Signer;
++        let app = security_test_app_state();
++        let signer = ed25519_dalek::SigningKey::from_bytes(&[27u8; 32]);
++        let agent = AgentPubKey::from_raw_32(signer.verifying_key().to_bytes().to_vec());
++        let dna = DnaHash::from_raw_32(vec![5u8; 32]);
++        app.auth_store
++            .as_ref()
++            .unwrap()
++            .add_agent(AllowedAgent {
++                agent_pubkey: agent.clone(),
++                capabilities: HashSet::new(),
++                label: None,
++            })
++            .await;
++        let (tx, _rx) = mpsc::channel(4);
++        let mut state = ConnectionState::default();
++        let challenge = handle_client_message(
++            ClientMessage::Auth {
++                agent_pubkey: agent.to_string(),
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        let Some(ServerMessage::AuthChallenge { challenge }) = challenge else {
++            panic!("No challenge")
++        };
++        let signed = signer.sign(&hex::decode(challenge).unwrap());
++        let response = handle_client_message(
++            ClientMessage::AuthChallengeResponse {
++                signature: base64::engine::general_purpose::STANDARD.encode(signed.to_bytes()),
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        assert!(matches!(response, Some(ServerMessage::AuthOk { .. })));
++        let result = handle_client_message(
++            ClientMessage::Register {
++                dna_hash: dna.to_string(),
++                agent_pubkey: agent.to_string(),
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        assert!(
++            matches!(result, Some(ServerMessage::Registered { .. })),
++            "register response: {result:?}"
++        );
++        assert!(app.agent_proxy.is_registered(&dna, &agent).await);
++    }
++
++    #[tokio::test]
++    async fn forged_registration_and_malformed_signal_are_rejected() {
++        let app = security_test_app_state();
++        let dna = DnaHash::from_raw_36(vec![35u8; 36]);
++        let agent_a = AgentPubKey::from_raw_36(vec![36u8; 36]);
++        let agent_b = AgentPubKey::from_raw_36(vec![37u8; 36]);
++        let (tx, _rx) = mpsc::channel(4);
++        let mut state = ConnectionState {
++            authenticated: true,
++            authenticated_agent: Some(agent_a.clone()),
++            ..Default::default()
++        };
++        let response = handle_client_message(
++            ClientMessage::Register {
++                dna_hash: dna.to_string(),
++                agent_pubkey: agent_b.to_string(),
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        assert!(matches!(response, Some(ServerMessage::Error { .. })));
++        assert_eq!(app.agent_proxy.registration_count().await, 0);
++        state.registrations.push((dna.clone(), agent_a));
++        let response = handle_client_message(
++            ClientMessage::SendRemoteSignal {
++                dna_hash: dna.to_string(),
++                signals: vec![SignedRemoteSignalInput {
++                    target_agent: agent_b.get_raw_39().to_vec(),
++                    zome_call_params: vec![0xff, 0x00],
++                    signature: vec![0; 64],
++                }],
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        assert!(matches!(response, Some(ServerMessage::Error { .. })));
++        assert_eq!(app.agent_proxy.registration_count().await, 0);
++    }
++
++    #[tokio::test]
++    async fn unauthorized_unregister_and_wrong_dna_send_have_no_effect() {
++        let app = security_test_app_state();
++        let dna_a = DnaHash::from_raw_36(vec![7u8; 36]);
++        let dna_b = DnaHash::from_raw_36(vec![8u8; 36]);
++        let agent_a = AgentPubKey::from_raw_36(vec![5u8; 36]);
++        let agent_b = AgentPubKey::from_raw_36(vec![6u8; 36]);
++        let (tx, _rx) = mpsc::channel(4);
++        let (owner_b, _owner_b_rx) = mpsc::channel(4);
++        app.agent_proxy
++            .register(dna_a.clone(), agent_b.clone(), owner_b)
++            .await;
++        let mut state = ConnectionState {
++            authenticated: true,
++            authenticated_agent: Some(agent_a.clone()),
++            ..Default::default()
++        };
++        state.registrations.push((dna_a.clone(), agent_a.clone()));
++        let denied = handle_client_message(
++            ClientMessage::Unregister {
++                dna_hash: dna_a.to_string(),
++                agent_pubkey: agent_b.to_string(),
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        assert!(matches!(denied, Some(ServerMessage::Error { .. })));
++        assert!(app.agent_proxy.is_registered(&dna_a, &agent_b).await);
++        let denied = handle_client_message(
++            ClientMessage::SendRemoteSignal {
++                dna_hash: dna_b.to_string(),
++                signals: Vec::new(),
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        assert!(matches!(denied, Some(ServerMessage::Error { .. })));
++        assert!(app.agent_proxy.is_registered(&dna_a, &agent_b).await);
++    }
++
++    #[tokio::test]
++    async fn unauthenticated_signature_response_is_rejected() {
++        let app = security_test_app_state();
++        let mut state = ConnectionState::default();
++        let (tx, _rx) = mpsc::channel(4);
++        let denied = handle_client_message(
++            ClientMessage::SignResponse {
++                request_id: "guess".into(),
++                signature: Some("AQID".into()),
++                error: None,
++            },
++            &mut state,
++            &app,
++            &tx,
++        )
++        .await;
++        assert!(matches!(denied, Some(ServerMessage::Error { .. })));
++        assert_eq!(app.agent_proxy.pending_sign_count().await, 0);
++    }
+ 
+     #[test]
+     fn test_client_message_auth_deserialization() {
+diff --git a/src/service.rs b/src/service.rs
+index b6992b39fa1a850c6bd4bf5c3fb241ba1ac8a3b7..9c95588514e4c5cf69b69eb9ee5c0c17d200cd0c 100644
+--- a/src/service.rs
++++ b/src/service.rs
+@@ -49,6 +49,8 @@ impl LinkerService {
+     /// Create a new service with the given configuration
+     pub async fn new(address: IpAddr, port: u16, config: Configuration) -> LinkerResult<Self> {
+         let addr = SocketAddr::new(address, port);
++        // Validate before loading keys, connecting to Kitsune, or exposing routes.
++        check_security_configuration(address, &config)?;
+ 
+         // Load or generate the linker identity (persistent ed25519 keypair)
+         let identity =
+@@ -284,3 +286,65 @@ impl LinkerService {
+         Ok(())
+     }
+ }
++
++/// Require proof-of-possession authentication for any non-loopback deployment.
++/// The unvalidated local-authority fallback is unsuitable for authenticated
++/// deployments even when DHT action signatures are valid: integrity validation
++/// happens on the authority and must not be bypassed.
++fn check_security_configuration(address: IpAddr, config: &Configuration) -> LinkerResult<()> {
++    if config.admin_secret.as_deref() == Some("") {
++        return Err(LinkerError::Internal(
++            "Empty admin secret is forbidden".into(),
++        ));
++    }
++    if !config.auth_enabled() {
++        if !config.allow_insecure_dev || !address.is_loopback() {
++            return Err(LinkerError::Internal(
++                "Authentication required: set H2HC_LINKER_ADMIN_SECRET, or explicitly opt into \
++                 H2HC_LINKER_ALLOW_INSECURE_DEV=true on a loopback listener"
++                    .into(),
++            ));
++        }
++    } else if config.allow_insecure_dev {
++        return Err(LinkerError::Internal(
++            "Insecure development mode cannot accompany production authentication".into(),
++        ));
++    }
++    if config.auth_enabled() && config.local_authority_fallback_enabled {
++        return Err(LinkerError::Internal(
++            "Unvalidated local-authority fallback is forbidden in authenticated deployments; \
++             set H2HC_LINKER_LOCAL_AUTHORITY_FALLBACK=false"
++                .into(),
++        ));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod security_configuration_tests {
++    use super::*;
++    #[test]
++    fn requires_authentication_except_explicit_loopback_dev() {
++        let config = Configuration::default();
++        let localhost: IpAddr = "127.0.0.1".parse().unwrap();
++        let public: IpAddr = "0.0.0.0".parse().unwrap();
++        assert!(check_security_configuration(public, &config).is_err());
++        assert!(check_security_configuration(localhost, &config).is_err());
++        let dev = Configuration {
++            allow_insecure_dev: true,
++            ..config.clone()
++        };
++        assert!(check_security_configuration(localhost, &dev).is_ok());
++        assert!(check_security_configuration(public, &dev).is_err());
++        let prod = Configuration {
++            admin_secret: Some("secret".into()),
++            ..config.clone()
++        };
++        assert!(check_security_configuration(public, &prod).is_ok());
++        let invalid = Configuration {
++            local_authority_fallback_enabled: true,
++            ..prod
++        };
++        assert!(check_security_configuration(public, &invalid).is_err());
++    }
++}

@@ -41,7 +41,7 @@ new file mode 100644
 index 0000000..feb6365
 --- /dev/null
 +++ b/dnas/game/zomes/coordinator/game/src/browser_sabotage.rs
-@@ -0,0 +1,781 @@
+@@ -0,0 +1,803 @@
 +//! Round-scoped browser sabotage for the pinned native coordinator.
 +use super::*;
 +use std::collections::{BTreeMap, BTreeSet};
@@ -186,6 +186,7 @@ index 0000000..feb6365
 +    crisis_ready: i64,
 +    expired: Option<ExpiredBrowserCrisis>,
 +    requests: BTreeSet<[u8; 32]>,
++    committed_starts: BTreeMap<[u8; 32], (BrowserSabotageAction, ActionHash)>,
 +    meeting: bool,
 +    ended: bool,
 +}
@@ -370,6 +371,7 @@ index 0000000..feb6365
 +    }
 +    // Replay protection and same-author repair de-duplication must survive stale
 +    // network reads and process restart. The actions themselves reserve the ID.
++    let mut state = SabotageState::default();
 +    let scoped = ScopedLinkType::try_from(LinkTypes::BrowserSabotage)?;
 +    for record in query(ChainQueryFilter::new())? {
 +        if let ActionData::CreateLink(link) = &record.action().data {
@@ -379,6 +381,12 @@ index 0000000..feb6365
 +                && link.target_address == AnyLinkableHash::from(round.lobby.clone())
 +            {
 +                if let Some(event) = decode_browser_sabotage(link.tag.clone()) {
++                    if let BrowserSabotageEvent::Start { action, request } = &event {
++                        if record.action().author() == host {
++                            state.committed_starts.entry(*request)
++                                .or_insert_with(|| (*action, record.action_address().clone()));
++                        }
++                    }
 +                    events.insert(
 +                        (record.action().timestamp(), record.action_address().clone()),
 +                        TimelineEvent::Sabotage(record.action().author().clone(), event),
@@ -387,7 +395,6 @@ index 0000000..feb6365
 +            }
 +        }
 +    }
-+    let mut state = SabotageState::default();
 +    let mut dead = BTreeSet::new();
 +    for record in records {
 +        let event = if app_entry::<Meeting>(record).is_some() {
@@ -560,6 +567,7 @@ index 0000000..feb6365
 +    sender: AgentPubKey,
 +    nonce: [u8; 16],
 +    now: i64,
++    expires_at_ms: Option<i64>,
 +) -> ExternResult<ActionHash> {
 +    let current = live_round(&round, now)?;
 +    if current.host != me()? || call_info()?.provenance != current.host {
@@ -579,8 +587,20 @@ index 0000000..feb6365
 +        return Err(sabotage_error("impostor authorization failed"));
 +    }
 +    let request = request_digest(&dna_info()?.hash, &round, &sender, &nonce);
++    if let Some((committed_action, hash)) = current.state.committed_starts.get(&request) {
++        return if *committed_action == action {
++            Ok(hash.clone())
++        } else {
++            Err(sabotage_error("request already committed with another action"))
++        };
++    }
 +    if current.state.requests.contains(&request) || !current.state.can_start(action, now) {
 +        return Err(sabotage_error("start unavailable or replayed"));
++    }
++    if let Some(expiry) = expires_at_ms {
++        if now_ms()? >= expiry {
++            return Err(sabotage_error("intent expired before native write"));
++        }
 +    }
 +    write_event(round, BrowserSabotageEvent::Start { action, request })
 +}
@@ -603,7 +623,9 @@ index 0000000..feb6365
 +    {
 +        return Err(sabotage_error("invalid signed intent"));
 +    }
-+    apply_start(input.round, input.action, input.sender, input.nonce, now)
++    apply_start(
++        input.round, input.action, input.sender, input.nonce, now, Some(input.expires_at_ms),
++    )
 +}
 +
 +#[derive(Debug, Serialize, Deserialize)]
@@ -619,7 +641,7 @@ index 0000000..feb6365
 +    if input.nonce == [0; 16] {
 +        return Err(sabotage_error("missing nonce"));
 +    }
-+    apply_start(input.round, input.action, me()?, input.nonce, now_ms()?)
++    apply_start(input.round, input.action, me()?, input.nonce, now_ms()?, None)
 +}
 +
 +#[hdk_extern]

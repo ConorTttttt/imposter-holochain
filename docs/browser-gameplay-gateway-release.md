@@ -1,0 +1,54 @@
+# Browser gameplay gateway candidate
+
+The candidate is a separate H2HC executable for authenticated browser gameplay fixtures. Its protocol preserves encrypted role requests and deliveries and adds two explicit guest-to-host envelope types. Sabotage has an installed-HWC and native execution path. The kill route carries Agent 2's bounded wire format and requires that feature's installed HWC and native executor before admission. The frozen operator release continues to use the role-only gateway in `release/browser-alpha/pins.json`.
+
+## Source and build identity
+
+| Item | Pin |
+| --- | --- |
+| Authoritative repository | [Holo-Host/h2hc-linker](https://github.com/Holo-Host/h2hc-linker) |
+| Upstream commit | `cab242d32c988fe5e4e9fd06ebc82ed043541aa2` |
+| Materialized H2HC source tree | `1d51b4dcecbcbf580d1c220f1b383fa3479c41d5` |
+| Source patch SHA-256 | `2b8f95aec48f9affbeddc8ed12954051a6de446394c2a7ea2821f2767b9dcf11` |
+| Cargo.lock SHA-256 | `41c7be523762c47472075f0a6d0a7197bff68492a755d0427e4580b6df1f3b14` |
+| Target and Rust | `x86_64-unknown-linux-gnu`, Rust and Cargo 1.96.1 with rustfmt |
+| Game and extension | Holochain and HDK 0.7.0, HDI 0.8.0, game `0f7b17592e682a7b7d77e9346528cba69a096cdc`, HWC `0c391226e78769d44ccb4661881ed8998b15f903` plus the repository overlays, Node `22.22.0` for hosted browser acceptance |
+
+The checked-in [source diff](../ci/sabotage/gameplay-gateway.patch) applies directly to the authoritative commit. It includes the accepted security, revocation and role relay recipe at `293563649f7fd18a6bc2e0d1426c31132bf2b8c7` and the sabotage overlay, with explicit kill routing, per-identity gameplay rate limits, and focused tests. The original `prepare-gateway.sh` and `apply-gateway.py` reproduce the historical fixture source. The release candidate build uses the static source diff and verifies the resulting Git tree. Upstream is read-only for the current account. The patch and source archive provide the exact source for an upstream proposal by someone with a writable fork.
+
+The successful historical fixture built executable SHA-256 `50a4ca099cce03043126fb1eb64996080c7f9e8509f8cb24a5df8f09a3d5c689`. Its run produced acceptance evidence artifact `15285266186` and fixture artifact `15285036709`. The gateway executable was built in the job and had no standalone artifact. [Accepted run 46197867304](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46197867304)
+
+## Rebuild and verify
+
+Run on x86-64 Linux with Git supporting `git archive --mtime`, Rust 1.96.1, Cargo, rustfmt, a C/C++ toolchain, pkg-config and libclang. Hosted evidence uses the Ubuntu 24.04 runner with `libclang-dev`, `pkg-config` and `build-essential`. Rust dependencies and their checksums are locked by Cargo. The script records compiler, linker, system package versions, build paths and runner image with each executable. The hosted image label and apt repositories can change. For byte comparison reproduce the recorded versions, absolute source and Cargo registry paths, and build on the same host architecture. Cross-image byte equality needs independent verification.
+
+```bash
+git clone https://github.com/Holo-Host/h2hc-linker.git /tmp/h2hc-gameplay-source
+git -C /tmp/h2hc-gameplay-source checkout --detach cab242d32c988fe5e4e9fd06ebc82ed043541aa2
+rustup toolchain install 1.96.1 --profile minimal --component rustfmt
+RUSTUP_TOOLCHAIN=1.96.1 bash ci/sabotage/build-gameplay-gateway.sh \
+  /tmp/h2hc-gameplay-source /tmp/h2hc-gameplay-candidate
+(cd /tmp/h2hc-gameplay-candidate && sha256sum --check SHA256SUMS)
+```
+
+The script stages the source patch in the disposable checkout, verifies the tree and lockfile, runs locked gateway tests, then emits `h2hc-linker-linux-x86_64`, `SHA256SUMS`, `h2hc-linker-source.tar.gz` and `build-info.txt`. The CI artifact is named `browser-gameplay-gateway-candidate`. Use the artifact ID and run commit together with the executable checksum. GitHub's archive digest verifies a different byte stream from the executable digest. Signed-in operators can download the source and executable from the same run.
+
+## Admission and compatibility
+
+Bind the gateway privately and expose its WebSocket through the candidate HTTPS origin. Keep the administrator endpoint on loopback. Use SQLite for admission and sessions and protect the gateway identity key and admin secret. Set `H2HC_LINKER_ALLOW_INSECURE_DEV=false` and `H2HC_LINKER_LOCAL_AUTHORITY_FALLBACK=false`. Use the fixture or candidate's configured Kitsune bootstrap and relay. The browser uses its installed Lair key in the authenticated challenge and registers that exact agent and DNA before using the restricted relay.
+
+| Principal | Capabilities |
+| --- | --- |
+| Exact hApp host | `dht_read`, `dht_write`, `k2`, `game_role_deliver` |
+| Guest in a sabotage fixture | `dht_read`, `dht_write`, `k2`, `game_role_request`, `game_sabotage_request` |
+| Guest in a kill-enabled fixture | Grant `game_kill_request` independently when the receiving HWC and native DNA support it |
+
+Both gameplay routes require the recipient's `game_role_deliver` capability, with a current socket registration for the same DNA. This is admission for transport. The host and its authority come from the selected native Lobby and RoleCommit. Keep the baseline database separate because the baseline binary does not understand the new capability values. The same envelope version retains role operation bytes 1 and 2. The baseline gateway can continue serving compatible role clients. Guest sabotage requires the new gateway and matching HWC and native code. [Gameplay contract and wire spec](browser-sabotage-contract.md)
+
+## Verification and migration
+
+Run the candidate's gateway Rust suite, then the mixed-browser acceptance on the exact integrated commit with the same artifact. Verify installed Chromium and Firefox authentication, Lair identity, role delivery and pinning, recipient enrollment and rotation, process and browser restart, gateway revocation, all physical repair console scenarios and native denial paths. Require separate guest-kill, native death and body-report evidence on the combined release. Review pending results in PRs [#14](https://github.com/ConorTttttt/imposter-holochain/pull/14), [#15](https://github.com/ConorTttttt/imposter-holochain/pull/15) and [#16](https://github.com/ConorTttttt/imposter-holochain/pull/16).
+
+For a proposed operator migration, archive the verified candidate artifact, record the executable checksum and exact game, hApp, extension and gateway identities, and package them under a new candidate manifest. Provision a separate private origin, ports, identity, SQLite database, native authority state and browser profiles as described in the extended operator runbook. Admit only the named test accounts. Gate promotion on the same-revision combined acceptance and review. Keep existing operator manifests and artifact `14428255589` available. [Extended operator runbook](https://github.com/ConorTttttt/imposter-holochain/blob/integration/browser-extended-gameplay/docs/browser-extended-release.md)
+
+To roll back, route players back to the frozen baseline frontend, gateway, browser profiles and installed hApp. Stop the candidate services and disable their isolated proxy stanzas. Keep the candidate state and manifest for diagnosis. A candidate round belongs to its original native DNA and role commitment, so the baseline starts or resumes its own rounds.

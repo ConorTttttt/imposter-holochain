@@ -2,7 +2,7 @@ name: Unified Chromium and Firefox gameplay
 
 on:
   push:
-    branches: [integration/browser-unified-gameplay, feature/browser-sabotage]
+    branches: [integration/browser-unified-gameplay, feature/browser-sabotage, integration/browser-extended-gameplay]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+      GAMEPLAY_GATEWAY: ${{ contains(fromJSON('["refs/heads/feature/browser-sabotage","refs/heads/integration/browser-extended-gameplay"]'), github.ref) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,36 +133,37 @@ jobs:
           path: ${{ runner.temp }}/mixed-extension-packages/
           if-no-files-found: error
       - uses: actions/checkout@v4
-        if: github.ref == 'refs/heads/feature/browser-sabotage'
+        if: env.GAMEPLAY_GATEWAY == 'true'
         with:
           repository: Holo-Host/h2hc-linker
           ref: cab242d32c988fe5e4e9fd06ebc82ed043541aa2
           path: sabotage-gateway
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-        if: github.ref == 'refs/heads/feature/browser-sabotage'
+        if: env.GAMEPLAY_GATEWAY == 'true'
         with:
           toolchain: '1.96.1'
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
-        if: github.ref == 'refs/heads/feature/browser-sabotage'
+        if: env.GAMEPLAY_GATEWAY == 'true'
         with:
           workspaces: ${{ runner.temp }}/sabotage-gateway
           key: browser-sabotage-h2hc
           cache-on-failure: true
-      - name: Build the disposable sabotage gateway from pinned source
-        if: github.ref == 'refs/heads/feature/browser-sabotage'
+      - name: Build and test the gameplay gateway from pinned source
+        if: env.GAMEPLAY_GATEWAY == 'true'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libclang-dev pkg-config build-essential
-          git fetch --no-tags origin "$(jq -er .gateway.recipe_commit release/browser-alpha/pins.json)"
           cp -a sabotage-gateway "$RUNNER_TEMP/sabotage-gateway"
-          bash ci/sabotage/prepare-gateway.sh "$RUNNER_TEMP/sabotage-gateway"
-          cd "$RUNNER_TEMP/sabotage-gateway"
-          export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-          cargo build --locked --bin h2hc-linker
-          sha256sum target/debug/h2hc-linker
+          bash ci/sabotage/build-gameplay-gateway.sh "$RUNNER_TEMP/sabotage-gateway" "$RUNNER_TEMP/gameplay-gateway-candidate"
+      - uses: actions/upload-artifact@v4
+        if: env.GAMEPLAY_GATEWAY == 'true'
+        with:
+          name: browser-gameplay-gateway-candidate
+          path: ${{ runner.temp }}/gameplay-gateway-candidate/
+          if-no-files-found: error
       - name: Compile the patched Holochain 0.7 zomes
         run: |
           git -C game worktree add --detach "$RUNNER_TEMP/unified-native" HEAD
@@ -194,8 +196,8 @@ jobs:
           trap 'kill "$driver" 2>/dev/null || true' EXIT
           curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
           options=()
-          if [[ "$GITHUB_REF" == refs/heads/feature/browser-sabotage ]]; then
-            options+=(--sabotage-gateway "$RUNNER_TEMP/sabotage-gateway/target/debug/h2hc-linker")
+          if [[ "$GAMEPLAY_GATEWAY" == true ]]; then
+            options+=(--sabotage-gateway "$RUNNER_TEMP/gameplay-gateway-candidate/h2hc-linker-linux-x86_64")
           fi
           python3 ci/alpha-operator/mixed-browser-run.py fixture --game game --hwc hwc --firefox firefox \
             --gateway gateway-artifact/role-gateway/h2hc-linker-linux-x86_64 \
