@@ -32,7 +32,7 @@ const SIGN_PREFIX=utf8('IMPOSTER-H2HC-ROLE-SIGNED\0\x01');
 const AAD_PREFIX=utf8('IMPOSTER-H2HC-ROLE-AAD\0\x01');
 export const HPKE_INFO=utf8('imposter.h2hc.private-role/hpke-v1');
 export const WIRE_DOMAIN='imposter.h2hc.private-role.v1';
-export const OPERATIONS=Object.freeze({role_request_v1:1,role_delivery_v1:2,sabotage_request_v1:3});
+export const OPERATIONS=Object.freeze({role_request_v1:1,role_delivery_v1:2,sabotage_request_v1:3,kill_request_v1:4});
 const operation=a=>{const k=a.operation??a.type;if(!Object.hasOwn(OPERATIONS,k))throw Error('unsupported role operation');return k;};
 function keyTranscript(a){return concat(KEY_PREFIX,chkHash(a.dna,'dna'),chkHash(a.agent,'agent'),id(a.keyId,'key ID'),bytes(a.publicKey,32,'X25519 public key'),u64(a.epoch),u64(a.notBefore),u64(a.notAfter));}
 function roleHeader(a){const op=operation(a);const reply=a.inReplyTo??null;if(op!=='role_delivery_v1'&&reply!==null)throw Error('role request cannot reply');return concat(new Uint8Array([OPERATIONS[op]]),chkHash(a.dna,'dna'),chkHash(a.sender,'agent'),chkHash(a.recipient,'agent'),chkHash(a.commit,'action'),u16(a.seat),id(a.keyId,'key ID'),positiveEpoch(a.keyEpoch),id(a.messageId,'message ID'),u64(a.createdAt),u64(a.expiresAt),new Uint8Array([reply===null?0:1]),...(reply===null?[]:[id(reply,'in_reply_to')]));}
@@ -70,10 +70,8 @@ export async function makeRoleMessage({operation:op,dna,sender,recipient,commit,
  return sealFrame(header,attestation.publicKey,roleBytes,sign,HPKE_INFO);
 }
 
-const SABOTAGE_INFO=utf8('imposter.h2hc.sabotage/hpke-v1');
-const SABOTAGE_PREFIX=utf8('IMPOSTER-HWC-SABOTAGE\0\x01');
 const CRISES=['reactor','life_support','nav_drift'];
-const SABOTAGE_TTL_MS=10000;
+const GAMEPLAY_TTL_MS=10000;
 const encodeSabotage=action=>{
  if(!action||typeof action!=='object')throw Error('sabotage action missing');
  switch(action.kind){
@@ -99,37 +97,83 @@ const decodeSabotage=([kind,parameter])=>{
  if(kind===3&&parameter<CRISES.length)return {kind:'crisis',crisis:CRISES[parameter]};
  throw Error('invalid sabotage payload');
 };
-function sabotageTranscript(frame,lobby,command){
- return concat(SABOTAGE_PREFIX,chkHash(frame.dna,'dna'),chkHash(lobby,'action'),chkHash(frame.commit,'action'),
-   chkHash(frame.sender,'agent'),chkHash(frame.recipient,'agent'),positiveEpoch(frame.keyEpoch),
+const sabotage = {
+ operation:'sabotage_request_v1',
+ info:utf8('imposter.h2hc.sabotage/hpke-v1'),
+ prefix:utf8('IMPOSTER-HWC-SABOTAGE\0\x01'),
+ length:2,
+ encode:encodeSabotage,
+ decode:command=>({action:decodeSabotage(command)}),
+};
+const kill = {
+ operation:'kill_request_v1',
+ info:utf8('imposter.h2hc.kill/hpke-v1'),
+ prefix:utf8('IMPOSTER-HWC-KILL\0\x01'),
+ length:10,
+ bindSeat:true,
+ encode(payload){
+   assertFields(payload,['victim_seat','x','y']);
+   if(!Number.isInteger(payload.victim_seat)||payload.victim_seat<0||payload.victim_seat>=64)
+     throw Error('invalid victim seat');
+   const command=new Uint8Array(10), view=new DataView(command.buffer);
+   view.setUint16(0,payload.victim_seat);
+   for(const [key,offset,maximum] of [['x',2,2400],['y',6,2260]]){
+     if(!Number.isInteger(payload[key])||payload[key]<0||payload[key]>maximum)
+       throw Error('invalid body position');
+     view.setInt32(offset,payload[key]);
+   }
+   return command;
+ },
+ decode(command){
+   const view=new DataView(command.buffer,command.byteOffset,command.byteLength);
+   const payload={victim_seat:view.getUint16(0),x:view.getInt32(2),y:view.getInt32(6)};
+   this.encode(payload);
+   return {payload};
+ },
+};
+function gameplayTranscript(protocol,frame,lobby,command){
+ return concat(protocol.prefix,chkHash(frame.dna,'dna'),chkHash(lobby,'action'),chkHash(frame.commit,'action'),
+   chkHash(frame.sender,'agent'),chkHash(frame.recipient,'agent'),
+   ...(protocol.bindSeat?[u16(frame.seat)]:[]),positiveEpoch(frame.keyEpoch),
    u64(frame.createdAt),u64(frame.expiresAt),id(frame.messageId,'message ID'),command);
 }
-export async function makeSabotageRequest({dna,lobby,sender,recipient,commit,seat,attestation,action,sign,now=Date.now()}){
- const command=encodeSabotage(action);
+async function makeGameplayRequest(protocol,{dna,lobby,sender,recipient,commit,seat,attestation,action,sign,now=Date.now()}){
+ const command=protocol.encode(action);
  await verifyKeyAttestation(attestation,{dna,agent:recipient,now});
- const header={operation:'sabotage_request_v1',dna,sender,recipient,commit,seat,keyId:attestation.keyId,
-   keyEpoch:attestation.epoch,messageId:randomId(),createdAt:now,expiresAt:now+SABOTAGE_TTL_MS,inReplyTo:null};
- const signature=await trustedSign(sign,sender,sabotageTranscript(header,lobby,command));
- return sealFrame(header,attestation.publicKey,concat(lobby,command,signature),sign,SABOTAGE_INFO);
+ const header={operation:protocol.operation,dna,sender,recipient,commit,seat,keyId:attestation.keyId,
+   keyEpoch:attestation.epoch,messageId:randomId(),createdAt:now,expiresAt:now+GAMEPLAY_TTL_MS,inReplyTo:null};
+ const signature=await trustedSign(sign,sender,gameplayTranscript(protocol,header,lobby,command));
+ return sealFrame(header,attestation.publicKey,concat(lobby,command,signature),sign,protocol.info);
 }
-export async function openSabotageRequest(frame,{cellKey,game,now=Date.now()}){
- if(operation(frame)!=='sabotage_request_v1'||!eq(frame.recipient,game.lobby.host)||
+async function openGameplayRequest(protocol,frame,{cellKey,game,now=Date.now()}){
+ if(operation(frame)!==protocol.operation||!eq(frame.recipient,game.lobby.host)||
    !eq(frame.commit,game.commit.action)||!eq(frame.sender,game.commit.seats[frame.seat])||
-   eq(frame.sender,frame.recipient)||frame.createdAt>now+1000||frame.expiresAt-frame.createdAt>SABOTAGE_TTL_MS)
-   throw Error('wrong sabotage routing or scope');
+   eq(frame.sender,frame.recipient)||frame.createdAt>now+1000||frame.expiresAt-frame.createdAt>GAMEPLAY_TTL_MS)
+   throw Error('wrong gameplay routing or scope');
  fresh(frame,now);
  if(!eq(cellKey?.dna,frame.dna)||!eq(cellKey?.agent,frame.recipient)||!eq(cellKey?.keyId,frame.keyId)||
    cellKey.epoch!==frame.keyEpoch||cellKey.attestation?.epoch!==frame.keyEpoch||
-   !eq(cellKey.publicKey,cellKey.attestation.publicKey))throw Error('wrong sabotage recipient key');
+   !eq(cellKey.publicKey,cellKey.attestation.publicKey))throw Error('wrong gameplay recipient key');
  await verifyKeyAttestation(cellKey.attestation,{dna:frame.dna,agent:frame.recipient,now});
- if(!await verify(frame.signature,frame.sender,roleTranscript(frame)))throw Error('invalid sabotage frame signature');
- const plaintext=bytes(await openForCell(cellKey,frame.enc,frame.ciphertext,aadBytes(frame),SABOTAGE_INFO),105,'sabotage payload');
- const lobby=plaintext.slice(0,39),command=plaintext.slice(39,41),signature=plaintext.slice(41);
- if(!eq(lobby,game.lobby.action)||!await verify(signature,frame.sender,sabotageTranscript(frame,lobby,command)))
-   throw Error('wrong sabotage Lobby or intent signature');
+ if(!await verify(frame.signature,frame.sender,roleTranscript(frame)))throw Error('invalid gameplay frame signature');
+ const end=39+protocol.length;
+ const plaintext=bytes(await openForCell(cellKey,frame.enc,frame.ciphertext,aadBytes(frame),protocol.info),end+64,'gameplay payload');
+ const lobby=plaintext.slice(0,39),command=plaintext.slice(39,end),signature=plaintext.slice(end);
+ if(!eq(lobby,game.lobby.action)||!await verify(signature,frame.sender,gameplayTranscript(protocol,frame,lobby,command)))
+   throw Error('wrong gameplay Lobby or intent signature');
  return {round:{lobby,role_commit:frame.commit},dna:frame.dna,sender:frame.sender,recipient:frame.recipient,
    recipient_epoch:frame.keyEpoch,issued_at_ms:frame.createdAt,expires_at_ms:frame.expiresAt,
-   nonce:Array.from(frame.messageId),action:decodeSabotage(command),signature};
+   nonce:Array.from(frame.messageId),...protocol.decode(command),signature};
+}
+export const makeSabotageRequest=opts=>makeGameplayRequest(sabotage,opts);
+export const openSabotageRequest=(frame,opts)=>openGameplayRequest(sabotage,frame,opts);
+export const makeKillRequest=opts=>makeGameplayRequest(kill,opts);
+export async function openKillRequest(frame,opts){
+ const intent=await openGameplayRequest(kill,frame,opts);
+ const {victim_seat}=intent.payload;
+ if(!opts.game.commit.seats[victim_seat]||victim_seat===frame.seat)
+   throw Error('invalid committed victim seat');
+ return {...intent,seat:frame.seat};
 }
 export const makeRoleDelivery=opts=>makeRoleMessage({...opts,operation:'role_delivery_v1'});
 export const makeRoleRequest=opts=>makeRoleMessage({...opts,operation:'role_request_v1',inReplyTo:null});

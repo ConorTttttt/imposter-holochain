@@ -243,6 +243,7 @@ async function allow(config, method, agent, host = false) {
   if (method === 'POST') {
     body.capabilities = gatewayCapabilities(host);
     if (!host && config.sabotageFixture) body.capabilities.push('game_sabotage_request');
+    if (!host && config.acceptanceSuite === 'kills') body.capabilities.push('game_kill_request');
   }
   const response = await fetch('http://127.0.0.1:8090/admin/agents', {
     method, redirect: 'error', signal: AbortSignal.timeout(10000),
@@ -506,7 +507,9 @@ async function main(config, command) {
     });
   }
   if (command === 'round') {
-    const accept = config.sabotageFixture
+    const accept = config.acceptanceSuite === 'kills'
+      ? (await import('../sabotage/mixed-browser-kills.mjs')).acceptBrowserKills
+      : config.sabotageFixture
       ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
       : acceptRepeatableBrowserLobbies;
     await accept({
@@ -545,7 +548,7 @@ async function main(config, command) {
     });
   }
   report.status = command === 'round'
-    ? {sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
+    ? {kills: 'KILL_ROUNDS_VERIFIED', sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
       unified: 'REPEATABLE_ROUNDS_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();

@@ -252,3 +252,73 @@ test('browser lobby selection retains distinct immutable commitments and the cel
  await assert.rejects(reopened.pinTrustedRoleCommit(d, a, first, secondRound), /Lobby or RoleCommit/);
  reopened.close();
 });
+
+test('installed kill receiver recovers an exact request after native commit and extension restart', async () => {
+ const generate = async () => {
+   const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+   const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+   return {id: Uint8Array.of(0x84, 0x20, 0x24, ...pub, 0, 0, 0, 0),
+     sign: async (_, data) => new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, data))};
+ };
+ const [host, guest, victim] = await Promise.all([generate(), generate(), generate()]);
+ const {makeKillRequest, toRoleFrame} = await import('./wire.mjs');
+ const d=dna(53), lobby=commit(54), roleCommit=commit(55), death=commit(56);
+ const roster=[host.id, guest.id, victim.id].sort((a,b)=>Buffer.compare(a,b));
+ const view={
+   schema_version:1, observed_only:true, dna:d, network_seed:'g1.test',
+   lobby_action:lobby, role_commit_action:roleCommit, host:host.id,
+   phase:'playing', merkle_root:new Uint8Array(32),
+   lobby:{code:'test',player_count:3,impostor_count:1,task_target:2},
+   seats:roster.map((agent,seat)=>({agent,seat,join_action:commit(60+seat),display_name:'Player'})),
+ };
+ const db=await openRoleStore();
+ await db.pinNativeLobby(d,host.id,lobby,{browser:true});
+ const key=await db.rotateCell(d,host.id,1);
+ const attestation=await attestKey({dna:d,agent:host.id,epoch:1,keyId:key.keyId,
+   publicKey:key.publicKey,sign:host.sign});
+ await db.installCellAttestation(d,host.id,attestation);
+ db.close();
+ const intent=await makeKillRequest({dna:d,lobby,sender:guest.id,recipient:host.id,
+   commit:roleCommit,seat:roster.indexOf(guest.id),attestation,sign:guest.sign,
+   action:{victim_seat:roster.indexOf(victim.id),x:1200,y:200}});
+ const frame=JSON.stringify(toRoleFrame(intent));
+ const context={id:'host',enabled:true,agentKeyTag:'host',agentPubKey:host.id,dnas:[{hash:d}]};
+ const lease='test-host-registered-lease';
+ const encodeHash=b=>Buffer.from(b).toString('base64url');
+ let active=true, seen=null, commits=0;
+ const runtime=()=>createInstalledHwcRoleRuntime({
+   contextManager:{listContexts:async()=>[context],getContext:async()=>context},
+   getLair:async()=>({getEntry:async()=>({ed25519_pub_key:host.id.slice(3,35)})}),
+   probeSocket:async()=>({isConnected:active,authenticated:active,lease,authenticatedAgent:encodeHash(host.id),
+     registrations:[{dna_hash:encodeHash(d),agent_pubkey:encodeHash(host.id)}]}),
+   canonicalHash:b=>b,encodeHash,sendSocket:()=>{throw Error('unexpected socket send');},
+   async nativeZomeCall(call){
+     if(call.fn==='get_authoritative_game_view')return view;
+     assert.equal(call.fn,'apply_browser_kill');
+     assert.deepEqual(call.provenance,host.id);
+     if(seen){
+       assert.deepEqual(call.payload,seen);
+       return death;
+     }
+     seen=call.payload;
+     commits++;
+     view.phase='ended';
+     throw Error('extension stopped after native commit');
+   },
+ });
+ const first=runtime();
+ await assert.rejects(first.receiveSocketFrame(frame,lease),/stopped after native commit/);
+ first.invalidate();
+ const restarted=runtime();
+ active=false;
+ await assert.rejects(restarted.receiveSocketFrame(frame,lease),/session not confirmed/);
+ active=true;
+ assert.deepEqual(await restarted.receiveSocketFrame(frame,lease),{killApplied:true,death});
+ assert.equal(commits,1);
+
+ // The durable replay slot cannot be repurposed with a different signed frame.
+ const reopened=await openRoleStore();
+ await assert.rejects(reopened.reserve({dna:d,recipient:host.id,sender:guest.id,commit:roleCommit,
+   messageId:intent.messageId,recoverSignature:new Uint8Array(64)}),/replay/);
+ reopened.close();
+});

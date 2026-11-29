@@ -203,7 +203,7 @@ def fixture(args, scratch):
     config = {
         "mode": "fixture", "frontend": front, "gateway": gateway, "fixtureSpki": spki,
         "acceptanceSuite": args.suite,
-        "sabotageFixture": args.suite == "sabotage",
+        "sabotageFixture": args.suite in ("sabotage", "kills"),
         "fixtureSecret": str(paths["admin_secret_file"]), "hostFile": str(host_file),
         "fixtureAdmissionDb": str(paths["gateway_session_db"]),
         "profiles": list(map(str, profiles)), "hwc": str(args.hwc),
@@ -450,7 +450,7 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
-    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player"], default="unified")
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills"], default="unified")
     cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
@@ -467,8 +467,8 @@ def main():
     if args.mode == "operator":
         run_operator(args)
         return
-    if args.suite == "sabotage" and not args.candidate_gateway_pins:
-        parser.error("The sabotage suite requires the packaged candidate gateway")
+    if args.suite in ("sabotage", "kills") and not args.candidate_gateway_pins:
+        parser.error("This suite requires the packaged candidate gateway")
     if args.report.exists():
         raise SystemExit("Use a new evidence path")
     try:

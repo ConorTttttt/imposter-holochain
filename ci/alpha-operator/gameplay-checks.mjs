@@ -66,10 +66,14 @@ export async function checkMovement(browsers, until) {
   await until(async () => Math.abs((await positions(host))[names[0]][1] + 27.5 - wall) < 1);
 }
 
-export async function walk(browser, name, until, waypoints) {
-  await browser.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
+export async function walk(browser, name, until, waypoints, options = {}) {
+  const focus = () => browser.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
+  await focus();
   const local = async () => {
-    const pos = (await positions(browser))?.[name];
+    const observed = options.localOnly
+      ? await browser.evaluate(() => window.gameplayObservedPoints)
+      : await positions(browser);
+    const pos = observed?.[name];
     // The observed name baseline is 27.5 map pixels above the player centre.
     if (pos) return [pos[0], pos[1] + 27.5];
   };
@@ -80,9 +84,10 @@ export async function walk(browser, name, until, waypoints) {
       const remaining = target - point[axis];
       if (Math.abs(remaining) <= 8) return true;
       const key = axis === 0 ? (remaining > 0 ? 'd' : 'a') : (remaining > 0 ? 's' : 'w');
+      if (options.localOnly) await focus();
       await browser.holdKey(key, Math.max(35, Math.min(1400, Math.round(Math.abs(remaining) * (1000 / 192)))));
       return false;
-    }, 12000);
+    }, options.timeout ?? 12000);
   }
 }
 

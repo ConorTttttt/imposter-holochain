@@ -23,10 +23,10 @@ const equal=(a,b)=>a instanceof Uint8Array&&b instanceof Uint8Array&&a.length===
 const hash=(x,kind)=>{const v=asBytes(x),p={dna:[0x84,0x2d,0x24],agent:[0x84,0x20,0x24],action:[0x84,0x29,0x24]}[kind];if(!v||v.length!==39||!p.every((b,i)=>v[i]===b))throw Error('invalid native '+kind+' hash');return v;};
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const less=(a,b)=>{for(let i=0;i<a.length;i++){if(a[i]!==b[i])return a[i]<b[i];}return false;};
-export function requireCurrentRoleState(view,cell){
+export function requireCurrentRoleState(view,cell,{allowEnded=false}={}){
  if(view?.schema_version!==1||view.observed_only!==true||
     !equal(hash(view.dna,'dna'),hash(cell.dna,'dna'))||
-    !['playing','meeting'].includes(view.phase))
+    !['playing','meeting',...(allowEnded?['ended']:[])].includes(view.phase))
    throw Error('missing installed-cell native current committed phase');
  if(typeof view.network_seed!=='string'||!view.network_seed||
     !view.lobby||!Array.isArray(view.seats))

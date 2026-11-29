@@ -63,7 +63,7 @@ export function createInstalledNativeAuthority({installedCell,pinnedLobby,pinRol
    });
  }
  return Object.freeze({
-   async readCurrentGame(cell){
+   async readCurrentGame(cell,options){
      const lobby=await selectedLobby(cell);
      // First native Valid observation discovers the sole RoleCommit.
      // Then pin exact commitment and require a second native observation.
@@ -72,8 +72,8 @@ export function createInstalledNativeAuthority({installedCell,pinnedLobby,pinRol
        throw Error('observed Lobby differs from protected installed pin');
      const commit=valid(observed.role_commit_action,ACTION);
      const pinned=await queryView(cell,lobby,commit);
-     const first=requireCurrentRoleState(observed,cell);
-     const exact=requireCurrentRoleState(pinned,cell);
+     const first=requireCurrentRoleState(observed,cell,options);
+     const exact=requireCurrentRoleState(pinned,cell,options);
      if(!eq(first.lobby.action,exact.lobby.action)||
         !eq(first.lobby.host,exact.lobby.host)||
         !eq(first.commit.action,exact.commit.action)||
