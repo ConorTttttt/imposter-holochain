@@ -80,7 +80,8 @@ function matchesRoster(snapshot, agents) {
 }
 
 export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false, voice = null}) {
-  const [host, guestA, guestB, firefox] = browsers;
+  const [, guestA, guestB] = browsers;
+  let host = browsers[0], firefox = browsers[3];
   const seatCount = fourPlayer ? 4 : 3;
   const fixtureNames = fourPlayer ? [names[0], names[1], 'Map Chrome B', names[2]] : names;
   await step('FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
@@ -271,6 +272,9 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     await denied(guestA, 'join_browser_lobby', {code: first.code, display_name: 'Guest'}, /game full/i);
   });
   const old = await play('GAME_1', first.lobby, [0, 2, 3]);
+  // The voice acceptance restarts both profiles during the first lobby.
+  host = browsers[0];
+  firefox = browsers[3];
 
   await step('COMPLETED_LOBBY_REJECTS_NEW_MEMBERS_AND_TASKS', async () => {
     await until(async () => (await state(firefox, first.lobby)).phase === 'ended');
