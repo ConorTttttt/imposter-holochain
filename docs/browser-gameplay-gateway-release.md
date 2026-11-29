@@ -13,6 +13,9 @@ The candidate is a separate H2HC executable for authenticated browser gameplay f
 | Cargo.lock SHA-256 | `41c7be523762c47472075f0a6d0a7197bff68492a755d0427e4580b6df1f3b14` |
 | Target and Rust | `x86_64-unknown-linux-gnu`, Rust and Cargo 1.96.1 with rustfmt |
 | Game and extension | Holochain and HDK 0.7.0, HDI 0.8.0, game `0f7b17592e682a7b7d77e9346528cba69a096cdc`, HWC `0c391226e78769d44ccb4661881ed8998b15f903` plus the repository overlays, Node `22.22.0` for hosted browser acceptance |
+| Ubuntu executable SHA-256 | `529c7514401d82d2c67e288636f3ac656e28a18d447fe2c78c8f03b218177e5f` |
+| Candidate artifact | [`browser-gameplay-gateway-candidate`, artifact 15302990375](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940/artifacts/15302990375) |
+| Candidate archive SHA-256 | `de82b7217ce0ff48338ecb1935bce24a801c7f748bc5091fae300968faece362` |
 
 The checked-in [source diff](../ci/sabotage/gameplay-gateway.patch) applies directly to the authoritative commit. It includes the accepted security, revocation and role relay recipe at `293563649f7fd18a6bc2e0d1426c31132bf2b8c7` and the sabotage overlay, with explicit kill routing, per-identity gameplay rate limits, and focused tests. The original `prepare-gateway.sh` and `apply-gateway.py` reproduce the historical fixture source. The release candidate build uses the static source diff and verifies the resulting Git tree. Upstream is read-only for the current account. The patch and source archive provide the exact source for an upstream proposal by someone with a writable fork.
 
@@ -31,7 +34,9 @@ RUSTUP_TOOLCHAIN=1.96.1 bash ci/sabotage/build-gameplay-gateway.sh \
 (cd /tmp/h2hc-gameplay-candidate && sha256sum --check SHA256SUMS)
 ```
 
-The script stages the source patch in the disposable checkout, verifies the tree and lockfile, runs locked gateway tests, then emits `h2hc-linker-linux-x86_64`, `SHA256SUMS`, `h2hc-linker-source.tar.gz` and `build-info.txt`. The CI artifact is named `browser-gameplay-gateway-candidate`. Use the artifact ID and run commit together with the executable checksum. GitHub's archive digest verifies a different byte stream from the executable digest. Signed-in operators can download the source and executable from the same run.
+The script stages the source patch in the disposable checkout, verifies the tree and lockfile, clears prior build outputs, runs locked gateway tests, then emits `h2hc-linker-linux-x86_64`, `SHA256SUMS`, `h2hc-linker-source.tar.gz` and `build-info.txt`. Use the artifact ID and run commit together with the executable checksum. GitHub's archive digest verifies a different byte stream from the executable digest.
+
+Independent Ubuntu jobs in runs `46242311940` and `46242116603` reported the same executable hash. Two clean Debian 13 builds also matched byte for byte, including the source archive. Their executable SHA-256 was `9416c0b416661d2891df5d4ae4a4c65af286b195e263fe07c5985e043adc4229` with GCC `14.2.0-19`, GNU binutils `2.44-3`, libclang `19.1.7-3+b1` and glibc `2.41-12+deb13u4`. The Ubuntu artifact is the candidate for the Ubuntu fixture. [Sabotage run](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940) · [Combined build](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242116603/job/141281043435)
 
 ## Admission and compatibility
 
@@ -46,6 +51,14 @@ Bind the gateway privately and expose its WebSocket through the candidate HTTPS 
 Both gameplay routes require the recipient's `game_role_deliver` capability, with a current socket registration for the same DNA. This is admission for transport. The host and its authority come from the selected native Lobby and RoleCommit. Keep the baseline database separate because the baseline binary does not understand the new capability values. The same envelope version retains role operation bytes 1 and 2. The baseline gateway can continue serving compatible role clients. Guest sabotage requires the new gateway and matching HWC and native code. [Gameplay contract and wire spec](browser-sabotage-contract.md)
 
 ## Verification and migration
+
+| Run | Result |
+| --- | --- |
+| Gateway tests | 199 passed. Checks include authenticated registration, capability routing, same-operation signature verification, operation substitution, identity rate limits, revocation and socket replacement. |
+| HWC and native regressions | 46 role, wire and storage tests and 36 native tests passed on the sabotage candidate. The combined development checkout passed 47 HWC tests, including the kill recovery fixture. |
+| Hardened sabotage `89df73baa3043942277a30cc8a4aa6f89f69331b` | Hosted mixed-browser acceptance passed with the executable above, including all physical console repairs and the separate installed-extension denial assertions. [Run 46242311940](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940) |
+| Extended baseline `9afe05959cf4a735e5da7c64e0337da4bc422405` | Unified, sabotage and four-player suites passed on Agent 1's integrated revision with its sabotage gateway. [Run 46241487714](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46241487714) |
+| First combined hardening run `20423353f30cd6733fa23353042596b29e09d2ac` | Gateway, native checks and installed HWC authentication passed. Browser startup timed out after authentication because the merge had omitted the kill controls required by the map. A follow-up validation revision restores them and incorporates Agent 2's host-serialized reports. [Run 46242116603](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242116603) |
 
 Run the candidate's gateway Rust suite, then the mixed-browser acceptance on the exact integrated commit with the same artifact. Verify installed Chromium and Firefox authentication, Lair identity, role delivery and pinning, recipient enrollment and rotation, process and browser restart, gateway revocation, all physical repair console scenarios and native denial paths. Require separate guest-kill, native death and body-report evidence on the combined release. Review pending results in PRs [#14](https://github.com/ConorTttttt/imposter-holochain/pull/14), [#15](https://github.com/ConorTttttt/imposter-holochain/pull/15) and [#16](https://github.com/ConorTttttt/imposter-holochain/pull/16).
 
