@@ -14,37 +14,51 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     return views.every(check) && views;
   }, timeout);
   const event = async (browser, id, kind) => {
-    await until(() => tap(browser, id, kind));
-    return hash(await until(() => browser.evaluate(() => window.sabotageFixtureAction)));
+    await browser.evaluate(() => { delete window.sabotageFixtureAction; });
+    let nextClick = 0;
+    return hash(await until(async () => {
+      const result = await browser.evaluate(() => window.sabotageFixtureAction);
+      if (result) return result;
+      if (Date.now() >= nextClick && await tap(browser, id, kind)) nextClick = Date.now() + 4000;
+      return null;
+    }, 90000));
   };
   const request = (round, action) => native(browsers[round.impostor], 'request_browser_sabotage', {round: round.scope, action});
-  const complete = (round, index) => native(browsers[index], 'complete_browser_console', {lobby: raw(round.lobby), task_id: 0});
+  const complete = (round, index) => until(async () => {
+    if ((await state(index, round.lobby)).my_tasks_done.includes(0)) return true;
+    return !!await native(browsers[index], 'complete_browser_console', {lobby: raw(round.lobby), task_id: 0});
+  }, 45000);
   const endByTasks = async round => {
-    for (const index of round.crew) await complete(round, index);
-    return all(round, view => view.phase === 'ended' && view.result?.outcome === 'crew_win');
+    await Promise.all(round.crew.map(index => complete(round, index)));
+    return all(round, view => view.phase === 'ended' && view.result?.outcome === 'crew_win', 90000);
   };
 
-  async function startRound(members, previous) {
+  async function startRound(members, previous, label) {
     await host.evaluate(count => { document.getElementById('player-count').value = String(count); }, members.length);
-    const lobby = await event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create');
+    const lobby = await step(label + '_HOST_LOBBY', () =>
+      event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create'));
     const code = await until(async () => (await state(0, lobby)).code);
-    for (const [offset,index] of members.slice(1).entries()) {
-      await until(async () => (await state(index, lobby)).players.length === offset + 1);
-      await browsers[index].evaluate(code => {
-        const input = document.getElementById('room-code');
-        input.value = code;
-        input.dispatchEvent(new Event('input', {bubbles: true}));
-      }, code);
-      await event(browsers[index], 'join-lobby', 'join');
-    }
-    await all({lobby, members}, view => view.players.length === members.length);
-    const commit = await event(host, 'start-round', 'start');
+    await step(label + '_GUEST_JOINS', async () => {
+      for (const [offset,index] of members.slice(1).entries()) {
+        await until(async () => (await state(index, lobby)).players.length >= offset + 1);
+        await browsers[index].evaluate(code => {
+          const input = document.getElementById('room-code');
+          input.value = code;
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        }, code);
+        await event(browsers[index], 'join-lobby', 'join');
+      }
+      await all({lobby, members}, view => view.players.length === members.length);
+    });
+    const commit = await step(label + '_ROLE_COMMIT', () => event(host, 'start-round', 'start'));
     const round = {lobby, commit, members, scope: {lobby: raw(lobby), role_commit: raw(commit)}};
-    await all(round, view => view.phase === 'playing' && hash(view.browser_sabotage.role_commit) === commit);
-    const roles = await Promise.all(members.map(index => until(async () => {
-      const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
-      return [0,1].includes(role) ? {index, role} : null;
-    })));
+    const roles = await step(label + '_VERIFIED_ROLES', async () => {
+      await all(round, view => view.phase === 'playing' && hash(view.browser_sabotage.role_commit) === commit);
+      return Promise.all(members.map(index => until(async () => {
+        const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
+        return [0,1].includes(role) ? {index, role} : null;
+      })));
+    });
     assert.equal(roles.filter(row => row.role === 1).length, 1);
     return {...round, impostor: roles.find(row => row.role === 1).index,
       crew: roles.filter(row => row.role === 0).map(row => row.index)};
@@ -52,9 +66,10 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
 
   async function guestRound(members, previous) {
     for (let attempt = 0; attempt < 8; attempt++) {
-      const round = await startRound(members, previous);
+      const label = `KILL_FIXTURE_${members.length}_SEATS_DEAL_${attempt + 1}`;
+      const round = await startRound(members, previous, label);
       if (round.impostor !== 0) return round;
-      await endByTasks(round);
+      await step(label + '_HOST_IMPOSTOR_WARMUP_CREW_WIN', () => endByTasks(round));
       previous = round;
     }
     throw Error('No guest impostor received a verified role');
