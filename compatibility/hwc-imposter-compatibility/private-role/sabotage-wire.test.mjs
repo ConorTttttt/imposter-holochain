@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createRecipientKey, rawPublicKey} from './hpke.mjs';
-import {attestKey, makeSabotageRequest, openSabotageRequest, parseRoleFrame, toRoleFrame} from './wire.mjs';
+import {attestKey, makeKillRequest, openKillRequest, makeSabotageRequest, openSabotageRequest, parseRoleFrame, toRoleFrame} from './wire.mjs';
 
 const hash = (prefix, value) => Uint8Array.from([0x84, prefix, 0x24, ...value]);
 const actionHash = value => hash(0x29, Array(36).fill(value));
@@ -60,4 +60,27 @@ test('sabotage frames reject wrong scope, identity, signature, recipient key and
   await assert.rejects(makeSabotageRequest({...input, sign: stranger.sign}), /signer/);
   await assert.rejects(makeSabotageRequest({...input, action: {kind: 'doors', room: 14}}), /unsupported/);
   await assert.rejects(makeSabotageRequest({...input, action: {kind: 'crisis', crisis: 'other'}}), /unsupported/);
+});
+
+test('kill uses the same confidential framing with a distinct signed victim and operation', async () => {
+  const {input, opts, packet: sabotage} = await fixture();
+  const action = {victim_seat: 2, x: 120, y: 421};
+  const packet = await makeKillRequest({...input, action});
+  const frame = toRoleFrame(packet);
+  assert.equal(frame.type, 'kill_request_v1');
+  assert.equal(Buffer.from(frame.envelope.ciphertext, 'base64').length, 129);
+  assert.deepEqual(Object.keys(frame.envelope), Object.keys(toRoleFrame(sabotage).envelope));
+  const result = await openKillRequest(parseRoleFrame(JSON.stringify(frame)), opts);
+  assert.deepEqual(result.payload, action);
+  assert.equal(result.seat, 1);
+  assert.deepEqual(result.nonce, [...packet.messageId]);
+  await assert.rejects(openKillRequest({...sabotage, operation: frame.type}, opts), /signature/);
+  await assert.rejects(openSabotageRequest({...packet, operation: sabotage.operation}, opts), /signature/);
+  await assert.rejects(openKillRequest({...packet, signature: new Uint8Array(64)}, opts), /signature/);
+  await assert.rejects(openKillRequest({...packet, commit: actionHash(2)}, opts), /scope/);
+  await assert.rejects(openKillRequest({...packet, recipient: input.sender}, opts), /scope/);
+  await assert.rejects(openKillRequest(packet, {...opts, now: packet.expiresAt}), /timestamp/);
+  await assert.rejects(openKillRequest(await makeKillRequest({...input, action: {...action, victim_seat: 1}}), opts), /victim/);
+  await assert.rejects(makeKillRequest({...input, action: {...action, y: NaN}}), /position/);
+  await assert.rejects(makeKillRequest({...input, action: {...action, x: 2401}}), /position/);
 });

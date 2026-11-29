@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import {prepareMovement, walk} from '../alpha-operator/gameplay-checks.mjs';
+import {raw, hash, native, denied, tap} from './mixed-browser-sabotage.mjs';
+
+const names = ['Map Host', 'Map Chrome', 'Map Chrome B', 'Map Firefox'];
+const spawn = [[1200,200],[1120,170],[1280,170],[1060,230]];
+
+export async function acceptBrowserKills({agents, browsers, step, until, reconnect, mapOnly = false}) {
+  const [host] = browsers;
+  const state = (index, lobby) => native(browsers[index], 'get_browser_game_state', raw(lobby));
+  const own = (index, view) => view.players.find(row => hash(row.key) === agents[index]);
+  const all = (round, check, timeout) => until(async () => {
+    const views = await Promise.all(round.members.map(index => state(index, round.lobby)));
+    return views.every(check) && views;
+  }, timeout);
+  const event = async (browser, id, kind) => {
+    await browser.evaluate(() => { delete window.sabotageFixtureAction; });
+    let nextClick = 0;
+    return hash(await until(async () => {
+      const result = await browser.evaluate(() => window.sabotageFixtureAction);
+      if (result) return result;
+      if (Date.now() >= nextClick && await tap(browser, id, kind)) nextClick = Date.now() + 4000;
+      return null;
+    }, 90000));
+  };
+  const request = (round, action) => native(browsers[round.impostor], 'request_browser_sabotage', {round: round.scope, action});
+  const complete = (round, index) => until(async () => {
+    if ((await state(index, round.lobby)).my_tasks_done.includes(0)) return true;
+    return !!await native(browsers[index], 'complete_browser_console', {lobby: raw(round.lobby), task_id: 0});
+  }, 45000);
+  const endByTasks = async round => {
+    await Promise.all(round.crew.map(index => complete(round, index)));
+    return all(round, view => view.phase === 'ended' && view.result?.outcome === 'crew_win', 90000);
+  };
+
+  async function startRound(members, previous, label) {
+    await host.evaluate(count => { document.getElementById('player-count').value = String(count); }, members.length);
+    const lobby = await step(label + '_HOST_LOBBY', () =>
+      event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create'));
+    const code = await until(async () => (await state(0, lobby)).code);
+    await step(label + '_GUEST_JOINS', async () => {
+      for (const [offset,index] of members.slice(1).entries()) {
+        await until(async () => (await state(index, lobby)).players.length >= offset + 1);
+        await browsers[index].evaluate(code => {
+          const input = document.getElementById('room-code');
+          input.value = code;
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        }, code);
+        await event(browsers[index], 'join-lobby', 'join');
+      }
+      await all({lobby, members}, view => view.players.length === members.length);
+    });
+    const commit = await step(label + '_ROLE_COMMIT', () => event(host, 'start-round', 'start'));
+    const round = {lobby, commit, members, scope: {lobby: raw(lobby), role_commit: raw(commit)}};
+    const roles = await step(label + '_VERIFIED_ROLES', async () => {
+      await all(round, view => view.phase === 'playing' && hash(view.browser_sabotage.role_commit) === commit);
+      return Promise.all(members.map(index => until(async () => {
+        const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
+        return [0,1].includes(role) ? {index, role} : null;
+      })));
+    });
+    assert.equal(roles.filter(row => row.role === 1).length, 1);
+    return {...round, impostor: roles.find(row => row.role === 1).index,
+      crew: roles.filter(row => row.role === 0).map(row => row.index)};
+  }
+
+  async function guestRound(members, previous) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const label = `KILL_FIXTURE_${members.length}_SEATS_DEAL_${attempt + 1}`;
+      const round = await startRound(members, previous, label);
+      if (round.impostor !== 0) return round;
+      await step(label + '_HOST_IMPOSTOR_WARMUP_CREW_WIN', () => endByTasks(round));
+      previous = round;
+    }
+    throw Error('No guest impostor received a verified role');
+  }
+
+  async function approach(round, index, target) {
+    const browser = browsers[index];
+    const view = await state(index, round.lobby);
+    const [x, y] = spawn[own(target, view).seat];
+    await until(() => browser.evaluate(name => {
+      const map = document.getElementById('gameplay-map');
+      return !map.hidden && window.gameplayObservedPoints?.[name] != null;
+    }, names[index]), 45000);
+    // Keep each correction on the actual canvas, even if a refresh toggled focus.
+    await walk(browser, names[index], until, [[0,x],[1,y+16]], {localOnly:true, timeout:30000});
+  }
+
+  function killReady(round, victim) {
+    return until(() => browsers[round.impostor].evaluate(name => {
+      const button = document.getElementById('kill-player');
+      return !button.hidden && !button.disabled && button.textContent.includes(name);
+    }, names[victim]), 45000);
+  }
+
+  async function pressKill(round) {
+    await until(() => tap(browsers[round.impostor], 'kill-player'), 45000);
+  }
+
+  await step('KILLS_GENUINE_CHROMIUM_AND_FIREFOX_PROFILES', async () => {
+    await Promise.all(browsers.map(browser => browser.navigate('/browser-demo.html')));
+    await Promise.all(browsers.map(browser => until(() => browser.evaluate(() =>
+      document.getElementById('connection-state').dataset.status === 'ready'))));
+    await Promise.all(browsers.map((browser, index) => prepareMovement(browser, names[index])));
+  });
+
+  if (mapOnly) {
+    await host.evaluate(() => { document.getElementById('task-count').value = '6'; });
+    const round = await startRound([0, 1, 3], null, 'MEDBAY');
+    const crew = round.crew.find(index => index !== 0);
+    const scanner = browsers[crew];
+    const snapshot = await state(crew, round.lobby);
+    const seat = own(crew, snapshot).seat;
+    const medbay = {round: round.scope, consent: true};
+    const impostor = browsers[round.impostor];
+    await step('MAINTENANCE_ROLE_AND_REMOTE_VISIBILITY', async () => {
+      const route = [[0, 1000], [1, 245]];
+      const options = {localOnly: true, timeout: 25000};
+      await Promise.all([
+        walk(impostor, names[round.impostor], until, route, options),
+        walk(scanner, names[crew], until, route, options),
+      ]);
+      const visibleToCrew = () => scanner.evaluate(name =>
+        Object.hasOwn(window.gameplayObservedPoints, name), names[round.impostor]);
+      await until(visibleToCrew);
+      assert.equal(await scanner.evaluate(() => document.getElementById('use-vent').hidden), true);
+      await until(() => tap(impostor, 'use-vent'));
+      await until(async () => !await visibleToCrew());
+      await until(() => impostor.evaluate(() => {
+        const link = document.querySelector('#vent-links [data-vent="1"]');
+        if (!link) return false;
+        link.click();
+        return true;
+      }));
+      await until(() => impostor.evaluate(() => {
+        const link = document.querySelector('#vent-links [data-vent="0"]');
+        if (!link) return false;
+        link.click();
+        return true;
+      }));
+      await until(() => tap(impostor, 'use-vent'));
+      await until(visibleToCrew);
+      await until(() => tap(impostor, 'use-vent'));
+      await until(async () => !await visibleToCrew());
+    });
+    await step('MEDBAY_REJECTS_WRONG_ROLE_SCOPE_AND_CALLER_PROOF', async () => {
+      await all(round, view => view.role_reveals.length === 0);
+      await denied(scanner, 'request_browser_medbay', {...medbay, consent: false});
+      await denied(scanner, 'request_browser_medbay', {...medbay, seat: own(round.impostor, snapshot).seat});
+      await denied(scanner, 'request_browser_medbay', {...medbay, round: {...round.scope, role_commit: round.scope.lobby}});
+      await denied(scanner, 'scan_browser_medbay', {round: round.scope, seat,
+        proof: {role_salt: Array(16).fill(0), path: Array.from({length: 6}, () => Array(32).fill(0))}});
+      await denied(browsers[round.impostor], 'request_browser_medbay', medbay);
+      await denied(scanner, 'complete_browser_console', {lobby: round.scope.lobby, task_id: 5});
+    });
+    await step('ARRIVE_AT_ASSIGNED_MEDBAY_CONSOLE', async () => {
+      await walk(scanner, names[crew], until, [
+        [0, 1200], [1, 450], [0, 470], [1, 890], [0, 400],
+      ], {localOnly: true, timeout: 25000});
+      await until(() => scanner.evaluate(() => {
+        const use = document.getElementById('use-console');
+        return !use.disabled && use.textContent.includes('Medical Scan');
+      }), 15000);
+    });
+    await step('MEDBAY_SCAN_REQUIRES_PLAYER_CONFIRMATION', async () => {
+      await until(() => tap(scanner, 'use-console'));
+      await until(() => scanner.evaluate(() => {
+        const scan = document.querySelector('[data-mg="scan"]');
+        return scan && !scan.disabled && scan.textContent === 'Confirm public scan';
+      }), 10000);
+      await scanner.evaluate(() => document.querySelector('[data-mg="scan"]').click());
+      assert.equal(await scanner.evaluate(() => document.getElementById('console-game').open), true);
+      await all(round, view => view.role_reveals.length === 0);
+      await scanner.evaluate(() => document.querySelector('[data-mg="scan"]').focus());
+      await scanner.holdKey('Enter', 45);
+    });
+    await step('MEDBAY_OPENING_INDEPENDENTLY_PROJECTS_IN_BOTH_BROWSERS', async () => {
+      await all(round, view => view.role_reveals.length === 1 &&
+        view.role_reveals[0][0] === seat && view.role_reveals[0][1] === 0);
+      assert.ok((await state(crew, round.lobby)).my_tasks_done.includes(5));
+      await scanner.navigate('/browser-demo.html');
+      await until(() => scanner.evaluate(() => document.getElementById('seat-list').textContent.includes('Verified crew')));
+      assert.deepEqual((await state(crew, round.lobby)).role_reveals, [[seat, 0]]);
+      await prepareMovement(scanner, names[crew]);
+    });
+    await step('NATIVE_MEETING_CLEARS_MAINTENANCE', async () => {
+      await walk(scanner, names[crew], until, [
+        [0, 1200], [1, 465], [0, 1240], [1, 885], [0, 1200],
+      ], {localOnly: true, timeout: 25000});
+      await until(() => tap(scanner, 'call-emergency'));
+      await all(round, view => view.phase === 'meeting');
+      await until(() => impostor.evaluate(() => document.getElementById('gameplay-map').hidden));
+      await Promise.all(round.members.map(index => until(() => tap(browsers[index], 'vote-skip'), 45000)));
+      await all(round, view => view.phase === 'playing' && view.active_meeting?.resolved);
+      await until(async () => await tap(impostor, 'meeting-back') ||
+        impostor.evaluate(() => !document.getElementById('gameplay-map').hidden));
+      await until(() => impostor.evaluate(() => {
+        const button = document.getElementById('use-vent');
+        return !button.hidden && button.textContent.startsWith('Enter') &&
+          document.querySelector('#vent-links').childElementCount === 0;
+      }));
+    });
+    return;
+  }
+
+  const three = await step('THREE_PLAYERS_GUEST_IMPOSTOR_ROLE_VERIFIED', () => guestRound([0,1,3]));
+  await step('KILL_WRONG_ROLE_SCOPE_AND_RAW_EXTERNS_DENIED', async () => {
+    const previous = await state(0, three.lobby);
+    const player = three.crew.find(index => index !== 0);
+    const payload = {round: three.scope, action: {victim_seat: own(player, previous).seat, x: 1200, y: 200}};
+    await denied(host, 'request_browser_kill', payload);
+    await denied(host, 'apply_browser_kill', payload);
+    await denied(host, 'start_local_browser_kill', payload);
+    await denied(browsers[three.impostor], 'request_browser_kill',
+      {...payload, round: {...three.scope, role_commit: three.scope.lobby}});
+  });
+  const initialVictim = three.crew.find(index => index !== 0);
+  await step('THREE_PLAYERS_GUEST_APPROACHES_CREWMATE', () => approach(three, three.impostor, initialVictim));
+  await step('THREE_PLAYERS_GUEST_UI_TARGET_AND_SUBMISSION', async () => {
+    await killReady(three, initialVictim);
+    await pressKill(three);
+  });
+  await step('THREE_PLAYERS_ALL_SEE_NATIVE_DEATH', () =>
+    all(three, view => own(initialVictim, view)?.dead, 45000));
+  await step('THREE_PLAYERS_NATIVE_PARITY', async () => {
+    const views = await all(three, view => view.phase === 'ended' &&
+      view.result?.outcome === 'impostors_win' && view.result.impostors_alive === 1 && view.result.crew_alive === 1);
+    for (const view of views) assert.deepEqual(view.result, views[0].result);
+    await denied(browsers[three.impostor], 'request_browser_kill', {round: three.scope,
+      action: {victim_seat: own(0, views[0]).seat, x: 1200, y: 200}});
+  });
+
+  const four = await step('FOUR_PLAYERS_FRESH_COMMIT_AND_NO_OLD_DEATHS', async () => {
+    const round = await guestRound([0,1,2,3], three);
+    assert.notEqual(round.lobby, three.lobby);
+    assert.notEqual(round.commit, three.commit);
+    await all(round, view => view.bodies.length === 0 && view.players.every(player => !player.dead));
+    await denied(browsers[round.impostor], 'request_browser_kill',
+      {round: three.scope, action: {victim_seat: 0, x: 1200, y: 200}});
+    assert.equal((await state(0, three.lobby)).result.outcome, 'impostors_win');
+    return round;
+  });
+
+  const victim = four.crew.find(index => index !== 0);
+  await step('FOUR_PLAYERS_GUEST_APPROACHES_CREWMATE', () => approach(four, four.impostor, victim));
+  await step('FOUR_PLAYERS_NATIVE_LIGHTS', async () => {
+    await killReady(four, victim);
+    await request(four, {kind:'lights'});
+    await all(four, view => Boolean(view.browser_sabotage.lights), 45000);
+  });
+  await step('FOUR_PLAYERS_LOCKDOWN_AND_GUEST_UI_KILL', async () => {
+    await killReady(four, victim);
+    await request(four, {kind:'doors', room:0});
+    // The door closes for only ten seconds. Trigger the kill after the
+    // host observes the native lockdown, while the door is still closed.
+    await until(async () => (await state(0, four.lobby))
+      .browser_sabotage.doors.some(door => door.room === 0), 15000);
+    await pressKill(four);
+  });
+  const body = await step('FOUR_PLAYERS_ALL_SEE_ONE_DEATH_AND_CONTINUE', async () => {
+    const views = await all(four, item => own(victim, item)?.dead && item.bodies.length === 1, 45000);
+    for (const view of views) {
+      assert.equal(view.phase, 'playing');
+      assert.equal(hash(view.bodies[0].key), agents[victim]);
+      assert.equal(hash(view.bodies[0].death), hash(views[0].bodies[0].death));
+    }
+    return views[0].bodies[0];
+  });
+  await step('ACTIVE_KILL_SESSION_REVOKED', async () => {
+    const view = await state(four.impostor, four.lobby);
+    const target = four.crew.find(index => index !== victim);
+    const action = {victim_seat: own(target, view).seat, x: 1200, y: 200};
+    await reconnect(four.impostor, 'KILL_IMPOSTOR', () =>
+      denied(browsers[four.impostor], 'request_browser_kill', {round: four.scope, action}));
+    await until(async () => await native(browsers[four.impostor], 'get_browser_lobby_role', raw(four.lobby)) === 1);
+  });
+
+  await step('GHOST_TRAVERSES_WALL_AND_CAN_COMPLETE_CREW_TASK', async () => {
+    const browser = browsers[victim];
+    await walk(browser, names[victim], until, [[1,45]], {localOnly:true, timeout:30000});
+    await complete(four, victim);
+    await all(four, view => view.tasks_done === 1);
+    await denied(browser, 'press_browser_emergency', four.scope.lobby);
+    await denied(browser, 'report_browser_body',
+      {...four.scope, death: body.death});
+  });
+  await step('LIVE_REPORT_CANCELS_CRISIS_AND_ALL_SEE_ONE_MEETING', async () => {
+    await request(four, {kind:'crisis', crisis:'life_support'});
+    await all(four, view => view.browser_sabotage.crisis?.kind === 'life_support');
+    await denied(host, 'press_browser_emergency', four.scope.lobby);
+    const reporter = four.crew.find(index => index !== victim && index !== 0);
+    await approach(four, reporter, victim);
+    await until(() => tap(browsers[reporter], 'report-body'));
+    const views = await all(four, view => view.phase === 'meeting' && view.bodies.length === 0 &&
+      view.active_meeting?.trigger === 'body_report' && view.browser_sabotage.crisis === null);
+    const meeting = hash(views[0].active_meeting.meeting);
+    assert.ok(views.every(view => hash(view.active_meeting.meeting) === meeting));
+    await denied(host, 'report_browser_body', {...four.scope, death: body.death});
+    await denied(browsers[victim], 'browser_commit_vote', {lobby:four.scope.lobby,
+      ballot:{meeting:raw(meeting),commitment:Array(32).fill(0)}});
+  });
+  await step('LIVING_PLAYERS_EJECT_IMPOSTOR_AND_ALL_SEE_CREW_WIN', async () => {
+    const view = await state(0, four.lobby);
+    const target = own(four.impostor, view).seat;
+    await Promise.all(four.members.filter(index => index !== victim).map(index =>
+      until(() => tap(browsers[index], 'vote-seat-' + target), 45000)));
+    const views = await all(four, item => item.phase === 'ended' && item.result?.outcome === 'crew_win' &&
+      item.result.impostors_alive === 0 && own(four.impostor,item).dead, 75000);
+    for (const item of views) assert.deepEqual(item.result, views[0].result);
+  });
+}

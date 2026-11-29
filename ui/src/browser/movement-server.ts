@@ -1,7 +1,7 @@
 import { randomBytes, verify } from "node:crypto";
 import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
-import { MOVEMENT_PATH, movementChallenge, movementDigest, validChat, validPosition } from "./movement-wire.js";
+import { MOVEMENT_PATH, movementChallenge, movementDigest, validChat, validMovementPosition } from "./movement-wire.js";
 
 import type { nativeMembership } from "./relay-membership.js";
 
@@ -76,7 +76,7 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
         if (!membership.admitted(seat.dna, seat.agent)) return connection.close(1008);
         const now = Date.now();
         let frame: string;
-        if (validPosition(packet)) {
+        if (validMovementPosition(packet)) {
           if (now - last < 50) return;
           last = now;
           frame = JSON.stringify([seat.agent, ...packet]);

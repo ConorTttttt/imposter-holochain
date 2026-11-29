@@ -65,12 +65,18 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
 <canvas tabindex="0" aria-label="Ship map. Use WASD or the arrow keys to move."></canvas>
 <p>Focus the map, then use WASD or the arrow keys to move. Press E to use a nearby console.</p>
 <div class="actions">
+  <button id="use-vent" type="button" class="secondary" hidden disabled>Enter maintenance (F)</button>
+  <button id="open-vitals" type="button" class="secondary" disabled>Vitals</button>
+  <button id="open-cameras" type="button" class="secondary" disabled>Security cameras</button>
   <button id="use-console" type="button" disabled>Use console (E)</button>
   <button id="use-repair" type="button" hidden disabled>Hold to repair (E)</button>
   <button id="open-sabotage" type="button" class="secondary" hidden disabled>Sabotage (Shift+S)</button>
   <button id="call-emergency" class="secondary" type="button" disabled>Call emergency meeting</button>
+  <button id="kill-player" type="button" hidden disabled>Kill (Q)</button>
   <button id="report-body" class="secondary" type="button" hidden disabled>Report body</button>
 </div>
+<div class="actions" id="vent-links" aria-label="Connected maintenance hatches"></div>
+<p id="kill-status" role="status"></p>
 <p id="map-meeting-status" role="status"></p>
 <p id="console-status" role="status"></p>
 <p id="sabotage-warning" role="status"></p>
@@ -89,7 +95,14 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
   <form method="dialog"><button type="submit" class="secondary">Close</button></form></div>
   <div class="console-body"></div>
 </dialog>
-<ol id="movement-players" aria-label="Player movement connections"></ol>
+<dialog id="map-station" aria-labelledby="station-title">
+  <div class="gameplay-header"><h3 id="station-title"></h3>
+    <form method="dialog"><button type="submit" class="secondary">Close</button></form>
+  </div>
+  <ul aria-label="Player vitals" hidden></ul>
+  <canvas aria-label="Security camera coverage" hidden></canvas>
+</dialog>
+<ol id="movement-players" aria-label="Visible players"></ol>
 </section>
 <section id="browser-meeting" class="panel" aria-label="Meeting" hidden>
   <h2></h2>
@@ -181,6 +194,8 @@ function updateGameplay(ready) {
     }
   }
   const callMeeting = async (name, payload) => {
+    if (name === 'report_body' && state.browser_sabotage)
+      return write('report_browser_body', {lobby: action, role_commit: bytes(state.browser_sabotage.role_commit), death: payload.death});
     if (name === 'press_emergency') return write('press_browser_emergency', action);
     if (!['commit_vote','reveal_vote','resolve_meeting'].includes(name) || !state.active_meeting ||
         hash(payload?.meeting ?? payload) !== hash(state.active_meeting.meeting)) throw Error('Meeting changed.');
@@ -189,9 +204,11 @@ function updateGameplay(ready) {
   const paused = browserMeeting.render(current ? {state, dna: deployment.dna_hash, agent: identity, call: callMeeting, hash, toBytes: bytes} : null);
   const sign = hwc?.signJoiningNonce?.bind(hwc);
   const nativeSabotage = state?.browser_sabotage;
-  let sabotage;
+  let sabotage, requestKill, submitScan;
   if (current && nativeSabotage && hash(nativeSabotage.lobby) === current) {
     const round = {lobby: action, role_commit: bytes(nativeSabotage.role_commit)};
+    requestKill = command => write('request_browser_kill', {round, action: command});
+    submitScan = () => write('request_browser_medbay', {round, consent: true});
     const startIds = new Map();
     function startId(raw) {
       if (!raw) return null;
@@ -213,8 +230,8 @@ function updateGameplay(ready) {
       },
     };
   }
-  browserMap.update({authenticated: Boolean(current), state: paused ? null : state,
-    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage,
+  browserMap.update({authenticated: Boolean(current), state, paused,
+    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill, submitScan,
     submit: async id => {
       if (!state.tasks.some(t => t.id === id) || await call(hwc, 'get_browser_lobby_role', action) !== 0) throw Error('Crew task unavailable.');
       return write('complete_browser_console', {lobby: action, task_id: id});
@@ -280,7 +297,9 @@ function render() {
     const playerName = document.createElement('span');
     const seat = document.createElement('small');
     playerName.textContent = player?.name ?? 'Open seat';
-    seat.textContent = 'Seat ' + (index + 1) + (player?.is_host ? ' · Host' : '');
+    const publicRole = state?.role_reveals?.find(([seat]) => seat === player?.seat)?.[1];
+    seat.textContent = 'Seat ' + (index + 1) + (player?.is_host ? ' · Host' : '') +
+      (publicRole === 0 ? ' · Verified crew' : publicRole === 1 ? ' · Verified impostor' : '');
     row.append(playerName, seat);
     seats.append(row);
   }
@@ -343,7 +362,7 @@ async function refresh() {
     state = snapshot;
     render();
     if (state?.phase === 'playing' && state.my_seat != null) void readRole(hwc, action, version);
-    if (state?.phase === 'playing' && state.is_host && (state.tasks_done >= state.task_target || state.active_meeting?.resolved?.kind === 'ejected' || state.browser_sabotage?.expired_crisis))
+    if (state?.phase === 'playing' && state.is_host && (state.tasks_done >= state.task_target || state.active_meeting?.resolved?.kind === 'ejected' || state.bodies?.length || state.browser_sabotage?.expired_crisis))
       await call(hwc, 'finish_browser_round', action);
   } catch (error) {
     if (version === generation) {

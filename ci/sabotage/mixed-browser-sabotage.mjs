@@ -3,15 +3,16 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {names, prepareMovement, walk} from '../alpha-operator/gameplay-checks.mjs';
 
 const participants = [0, 1, 3];
-const raw = value => Array.from(Buffer.from(value.slice(1), 'base64url'));
-const hash = value => 'u' + Buffer.from(Object.values(value)).toString('base64url');
+export const raw = value => Array.from(Buffer.from(value.slice(1), 'base64url'));
+export const hash = value => 'u' + Buffer.from(Object.values(value)).toString('base64url');
 
 function game(browser, fn, payload = null) {
   return browser.evaluate(async ({fn, payload}) => {
     if (Array.isArray(payload)) payload = Uint8Array.from(payload);
-    for (const field of ['start', 'lobby', 'previous_lobby']) {
-      if (payload?.[field]) payload[field] = Uint8Array.from(payload[field]);
+    for (const field of ['start', 'lobby', 'previous_lobby', 'role_commit', 'death', 'ballot']) {
+      if (Array.isArray(payload?.[field])) payload[field] = Uint8Array.from(payload[field]);
     }
+    if (Array.isArray(payload?.ballot?.meeting)) payload.ballot.meeting = Uint8Array.from(payload.ballot.meeting);
     if (payload?.round) {
       payload.round.lobby = Uint8Array.from(payload.round.lobby);
       payload.round.role_commit = Uint8Array.from(payload.round.role_commit);
@@ -26,17 +27,17 @@ function game(browser, fn, payload = null) {
   }, {fn, payload});
 }
 
-async function native(browser, fn, payload) {
+export async function native(browser, fn, payload) {
   const result = await game(browser, fn, payload);
   assert.equal(result.error, undefined);
   return result.value;
 }
 
-async function denied(browser, fn, payload) {
+export async function denied(browser, fn, payload) {
   assert.equal(typeof (await game(browser, fn, payload)).error, 'string');
 }
 
-function tap(browser, id, kind = null) {
+export function tap(browser, id, kind = null) {
   return browser.evaluate(({id, kind}) => {
     const button = document.getElementById(id);
     if (!button || button.hidden || button.disabled) return false;
