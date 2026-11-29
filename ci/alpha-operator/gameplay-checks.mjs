@@ -21,7 +21,7 @@ export async function prepareMovement(browser, name) {
       return clearRect.apply(this, args);
     };
     prototype.fillText = function (label, x, y, ...args) {
-      if (this.canvas.closest('#gameplay-map') && /^Map (Host|Chrome|Firefox)$/.test(label)) {
+      if (this.canvas.closest('#gameplay-map') && /^Map (Host|Chrome|Chrome B|Firefox)$/.test(label)) {
         points[label] = [x, y];
         window.gameplayCameraX = this.getTransform().e;
       }

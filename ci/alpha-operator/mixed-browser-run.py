@@ -203,6 +203,7 @@ def fixture(args, scratch):
     config = {
         "mode": "fixture", "frontend": front, "gateway": gateway, "fixtureSpki": spki,
         "sabotageFixture": bool(args.sabotage_gateway),
+        "killFixture": args.kill_fixture,
         "fixtureSecret": str(paths["admin_secret_file"]), "hostFile": str(host_file),
         "fixtureAdmissionDb": str(paths["gateway_session_db"]),
         "profiles": list(map(str, profiles)), "hwc": str(args.hwc),
@@ -446,6 +447,7 @@ def main():
     cloud.add_argument("--candidate", type=Path)
     cloud.add_argument("--sabotage-gateway", type=lambda path: Path(path).resolve(),
                        help="use a separately built sabotage gateway only on this disposable fixture")
+    cloud.add_argument("--kill-fixture", action="store_true")
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
     live.add_argument("--round", action="store_true")

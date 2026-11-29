@@ -35,6 +35,7 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
 <label for="room-code">Lobby code<input id="room-code" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Paste the host's lobby code"></label>
 <div class="actions">
 <label id="task-count-label" hidden>Tasks per crewmate <select id="task-count"><option>1</option><option>3</option><option selected>6</option><option>18</option></select></label>
+<label id="player-count-label" hidden>Players <select id="player-count"><option value="3">3</option><option value="4">4</option></select></label>
 <button id="create-lobby" type="button" hidden disabled>Create Lobby</button>
 <button id="new-game" type="button" hidden disabled>New Game</button>
 <button id="join-lobby" type="button" disabled>Join Lobby</button>
@@ -68,8 +69,10 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
   <button id="use-repair" type="button" hidden disabled>Hold to repair (E)</button>
   <button id="open-sabotage" type="button" class="secondary" hidden disabled>Sabotage (Shift+S)</button>
   <button id="call-emergency" class="secondary" type="button" disabled>Call emergency meeting</button>
+  <button id="kill-player" type="button" hidden disabled>Kill (Q)</button>
   <button id="report-body" class="secondary" type="button" hidden disabled>Report body</button>
 </div>
+<p id="kill-status" role="status"></p>
 <p id="map-meeting-status" role="status"></p>
 <p id="console-status" role="status"></p>
 <p id="sabotage-warning" role="status"></p>
@@ -180,6 +183,8 @@ function updateGameplay(ready) {
     }
   }
   const callMeeting = async (name, payload) => {
+    if (name === 'report_body' && state.browser_sabotage)
+      return write('report_browser_body', {lobby: action, role_commit: bytes(state.browser_sabotage.role_commit), death: payload.death});
     if (name === 'press_emergency') return write('press_browser_emergency', action);
     if (!['commit_vote','reveal_vote','resolve_meeting'].includes(name) || !state.active_meeting ||
         hash(payload?.meeting ?? payload) !== hash(state.active_meeting.meeting)) throw Error('Meeting changed.');
@@ -188,9 +193,10 @@ function updateGameplay(ready) {
   const paused = browserMeeting.render(current ? {state, dna: deployment.dna_hash, agent: identity, call: callMeeting, hash, toBytes: bytes} : null);
   const sign = hwc?.signJoiningNonce?.bind(hwc);
   const nativeSabotage = state?.browser_sabotage;
-  let sabotage;
+  let sabotage, requestKill;
   if (current && nativeSabotage && hash(nativeSabotage.lobby) === current) {
     const round = {lobby: action, role_commit: bytes(nativeSabotage.role_commit)};
+    requestKill = command => write('request_browser_kill', {round, action: command});
     const startIds = new Map();
     function startId(raw) {
       if (!raw) return null;
@@ -213,7 +219,7 @@ function updateGameplay(ready) {
     };
   }
   browserMap.update({authenticated: Boolean(current), state: paused ? null : state,
-    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage,
+    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill,
     submit: async id => {
       if (!state.tasks.some(t => t.id === id) || await call(hwc, 'get_browser_lobby_role', action) !== 0) throw Error('Crew task unavailable.');
       return write('complete_browser_console', {lobby: action, task_id: id});
@@ -227,6 +233,7 @@ function buttons() {
   const ready = client && identity && badge.dataset.status === 'ready' && !busy;
   const host = identity && identity === deployment?.host_agent_pub_key;
   $('task-count-label').hidden = !host || (Boolean(lobby) && state?.phase !== 'ended');
+  $('player-count-label').hidden = $('task-count-label').hidden;
   controls.create.hidden = !host || Boolean(lobby);
   controls.create.disabled = !ready || controls.create.hidden;
   controls.new.hidden = !host || state?.phase !== 'ended';
@@ -341,7 +348,7 @@ async function refresh() {
     state = snapshot;
     render();
     if (state?.phase === 'playing' && state.my_seat != null) void readRole(hwc, action, version);
-    if (state?.phase === 'playing' && state.is_host && (state.tasks_done >= state.task_target || state.active_meeting?.resolved?.kind === 'ejected' || state.browser_sabotage?.expired_crisis))
+    if (state?.phase === 'playing' && state.is_host && (state.tasks_done >= state.task_target || state.active_meeting?.resolved?.kind === 'ejected' || state.bodies?.length || state.browser_sabotage?.expired_crisis))
       await call(hwc, 'finish_browser_round', action);
   } catch (error) {
     if (version === generation) {
@@ -426,8 +433,8 @@ async function act(kind) {
   const display_name = name.value.trim() || 'Player';
   const enteredCode = code.value.trim();
   const calls = {
-    create: ['create_browser_lobby', {display_name, tasks_per_player: Number($('task-count').value)}, 'Creating lobby…'],
-    new: ['new_browser_game', {previous_lobby: lobby, display_name, tasks_per_player: Number($('task-count').value)}, 'Creating a new game…'],
+    create: ['create_browser_lobby', {display_name, tasks_per_player: Number($('task-count').value), player_count: Number($('player-count').value)}, 'Creating lobby…'],
+    new: ['new_browser_game', {previous_lobby: lobby, display_name, tasks_per_player: Number($('task-count').value), player_count: Number($('player-count').value)}, 'Creating a new game…'],
     join: ['join_browser_lobby', {code: enteredCode, display_name}, 'Joining lobby…'],
     reopen: ['reopen_browser_lobby', enteredCode, 'Opening joined lobby…'],
     start: ['start_browser_round', lobby, 'Starting round…'],

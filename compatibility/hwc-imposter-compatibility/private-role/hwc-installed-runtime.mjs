@@ -6,7 +6,7 @@ import {openRoleStore} from './store.mjs';
 import {createInstalledNativeAuthority} from './native-authority.mjs';
 import {createRestrictedRoleService} from './trusted-receiver.mjs';
 import {publishInstalledRecipientKey} from './installed-native-enrollment.mjs';
-import {makeSabotageRequest,openSabotageRequest,parseRoleFrame,toRoleFrame} from './wire.mjs';
+import {makeKillRequest,openKillRequest,makeSabotageRequest,openSabotageRequest,parseRoleFrame,toRoleFrame} from './wire.mjs';
 import {validateObservedEnrollment} from './native-enrollment.mjs';
 import {encodeRoleOpening,verifyRoleOpening} from './merkle.mjs';
 import {requireCurrentRoleState} from './native-state.mjs';
@@ -40,7 +40,7 @@ export function createInstalledHwcRoleRuntime({
     throw Error('HWC background-only role dependencies missing');
   const storePromise=openRoleStore();
   const services=new Map(), booting=new Map();
-  const acceptedReceipts=new Map(), sabotageWrites=new Map();
+  const acceptedReceipts=new Map(), gameplayWrites=new Map();
   const exactly=(v,type)=> {
     const b=bytes(v);
     if(!b || b.length!==39 || !eq(canonicalHash(b,type),b))
@@ -279,7 +279,7 @@ export function createInstalledHwcRoleRuntime({
     const packet=parseRoleFrame(json);
     const cell=await installed(packet.dna,packet.recipient);
     const h=await checked(cell,forwardedLease);
-    if(packet.operation==='sabotage_request_v1')return receiveSabotage(h,packet);
+    if(packet.operation==='sabotage_request_v1'||packet.operation==='kill_request_v1')return receiveGameplay(h,packet);
     const before=h.session.leaseId();
     const outcome=await h.service.receiveFromSocket(json);
     const after=await h.session.refresh();
@@ -330,87 +330,100 @@ export function createInstalledHwcRoleRuntime({
     await held.session.refresh();
     return role;
   }
-  async function currentBrowserRound(held, round) {
+  async function currentBrowserRound(held, round, allowEnded=false) {
     const {cell,store,native,session}=held;
     await session.refresh();
     const selected=await store.getSelectedBrowserLobby(cell.dna,cell.agent);
-    const view=await native.readCurrentGame(cell);
-    const game=requireCurrentRoleState(view,cell);
-    if(view.phase!=='playing'||!eq(selected,held.lobby)||!eq(selected,game.lobby.action)||
+    const view=await native.readCurrentGame(cell,{allowEnded});
+    const game=requireCurrentRoleState(view,cell,{allowEnded});
+    if((!allowEnded&&view.phase!=='playing')||!eq(selected,held.lobby)||!eq(selected,game.lobby.action)||
        round && (!eq(exactly(round.lobby,'action'),selected)||
                  !eq(exactly(round.role_commit,'action'),game.commit.action)))
-      throw Error('selected sabotage round changed');
+      throw Error('selected gameplay round changed');
     await session.refresh();
     return game;
   }
-  async function withSabotageWrite(held,operation) {
+  async function withGameplayWrite(held,operation) {
     const id=cellKey(held.cell);
-    const previous=sabotageWrites.get(id);
+    const previous=gameplayWrites.get(id);
     const work=(previous??Promise.resolve()).catch(()=>{}).then(async()=>{
       await held.session.refresh();
       return operation();
     });
-    sabotageWrites.set(id,work);
+    gameplayWrites.set(id,work);
     try { return await work; }
-    finally { if(sabotageWrites.get(id)===work)sabotageWrites.delete(id); }
+    finally { if(gameplayWrites.get(id)===work)gameplayWrites.delete(id); }
   }
-  async function sabotageNative(held,fn,payload) {
+  async function gameplayNative(held,fn,payload) {
     const {cell,session}=held;
     await session.refresh();
     return nativeZomeCall({contextId:cell.contextId,cellId:[cell.dna,cell.agent],
       zome:'game',fn,payload,provenance:cell.agent});
   }
-  async function receiveSabotage(held,packet) {
+  async function receiveGameplay(held,packet) {
     const {cell,store}=held;
-    return withSabotageWrite(held,async()=>{
-      const game=await currentBrowserRound(held);
+    const kill=packet.operation==='kill_request_v1';
+    return withGameplayWrite(held,async()=>{
+      const game=await currentBrowserRound(held,null,kill);
       const key=await store.getCell(cell.dna,cell.agent);
-      if(key?.privateKey?.extractable!==false)throw Error('local sabotage key unavailable');
-      const input=await openSabotageRequest(packet,{cellKey:key,game});
+      if(key?.privateKey?.extractable!==false)throw Error('local gameplay key unavailable');
+      const open=kill?openKillRequest:openSabotageRequest;
+      const input=await open(packet,{cellKey:key,game});
       await store.reserve({dna:cell.dna,recipient:cell.agent,sender:packet.sender,
-        commit:packet.commit,messageId:packet.messageId});
-      await sabotageNative(held,'apply_browser_sabotage',input);
-      return {sabotageApplied:true};
+        commit:packet.commit,messageId:packet.messageId,
+        recoverSignature:kill?packet.signature:undefined});
+      const result=await gameplayNative(held,kill?'apply_browser_kill':'apply_browser_sabotage',input);
+      return kill?{killApplied:true,death:result}:{sabotageApplied:true};
     });
   }
-  async function browserSabotage(contextId, request, payload) {
+  async function browserGameplay(contextId, request, payload) {
     const context=await contextManager.getContext(contextId);
     if(!context?.enabled||context.dnas?.length!==1||!payload?.round)
-      throw Error('selected installed sabotage cell unavailable');
+      throw Error('selected installed gameplay cell unavailable');
     const cell=await installed(context.dnas[0].hash,context.agentPubKey);
-    if(cell.contextId!==contextId)throw Error('wrong installed sabotage context');
+    if(cell.contextId!==contextId)throw Error('wrong installed gameplay context');
     const held=await checked(cell);
     const game=await currentBrowserRound(held,payload.round);
     const seat=game.commit.seats.findIndex(agent=>eq(agent,cell.agent));
-    if(seat<0)throw Error('sabotage requires a committed seat');
+    if(seat<0)throw Error('gameplay requires a committed seat');
     const round={lobby:game.lobby.action,role_commit:game.commit.action};
     if(request==='repair_browser_sabotage') {
       const start=exactly(payload.start,'action');
       if(!Number.isInteger(payload.panel)||payload.panel<0||payload.panel>2)throw Error('invalid repair panel');
-      await withSabotageWrite(held,()=>sabotageNative(held,request,{round,start,panel:payload.panel}));
+      await withGameplayWrite(held,()=>gameplayNative(held,request,{round,start,panel:payload.panel}));
       return {applied:true};
     }
-    if(request!=='request_browser_sabotage'||await readOwnRole(contextId,round.lobby)!==1)
+    const kill=request==='request_browser_kill';
+    if((!kill&&request!=='request_browser_sabotage')||await readOwnRole(contextId,round.lobby)!==1)
       throw Error('verified impostor required');
     if(eq(cell.agent,game.lobby.host)) {
-      const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)));
-      await withSabotageWrite(held,()=>sabotageNative(held,'start_local_browser_sabotage',
-        {round,action:payload.action,nonce}));
+      await withGameplayWrite(held,()=>kill
+        ? gameplayNative(held,'start_local_browser_kill',{round,seat,payload:payload.action})
+        : gameplayNative(held,'start_local_browser_sabotage',
+          {round,action:payload.action,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)))}));
       return {applied:true};
     }
     const host=game.lobby.host;
     const {attestation}=await validateObservedEnrollment(await held.native.readKeyEnrollment(cell,host),
       {dna:cell.dna,recipient:host});
     await held.store.pinTrustedRecipient(cell.dna,host,attestation);
-    const frame=await makeSabotageRequest({dna:cell.dna,lobby:round.lobby,sender:cell.agent,recipient:host,
+    const make=kill?makeKillRequest:makeSabotageRequest;
+    const pending=held.pendingKill;
+    if(kill&&pending?.victim===payload.action?.victim_seat&&pending.frame.expiresAt>Date.now()&&
+       pending.frame.keyEpoch===attestation.epoch&&eq(pending.frame.keyId,attestation.keyId)){
+      await held.session.sendRoleFrame(toRoleFrame(pending.frame));
+      return {sent:true};
+    }
+    const frame=await make({dna:cell.dna,lobby:round.lobby,sender:cell.agent,recipient:host,
       commit:round.role_commit,seat,attestation,action:payload.action,
       sign:(pub,data)=>held.signer.signByPubKey(pub,data)});
+    if(kill)held.pendingKill={victim:payload.action.victim_seat,frame};
     await held.session.sendRoleFrame(toRoleFrame(frame));
     return {sent:true};
   }
   return Object.freeze({
     pinLobbyFromNativeRecord,receiveSocketFrame,pulse,invalidate,readOwnRole,selectedBrowserLobby,
-    authorizeBrowserWrite,browserSabotage,
+    authorizeBrowserWrite,browserGameplay,
     // Only metadata: no role, Lair secret, X25519 private key or native executor.
     receiptCount(){return acceptedReceipts.size;},
     // CI may inspect this through its OWN service-worker debugger only.

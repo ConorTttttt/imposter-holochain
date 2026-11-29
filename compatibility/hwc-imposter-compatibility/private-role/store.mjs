@@ -3,6 +3,7 @@
 import {createRecipientKey,rawPublicKey} from './hpke.mjs';
 import {verifyKeyAttestation} from './wire.mjs';
 const hex=a=>{if(!(a instanceof Uint8Array))throw Error('byte array required');return Array.from(a,b=>b.toString(16).padStart(2,'0')).join('');};
+const eq=(a,b)=>a instanceof Uint8Array&&b instanceof Uint8Array&&a.length===b.length&&a.every((x,i)=>x===b[i]);
 const hash=(a,label)=>{if(!(a instanceof Uint8Array)||a.length!==39)throw Error(label+' must be full 39-byte hash');return hex(a);};
 const key=x=>`${hash(x.dna,'dna')}:${hash(x.agent,'agent')}`;
 const req=p=>new Promise((resolve,reject)=>{p.onsuccess=()=>resolve(p.result);p.onerror=()=>reject(p.error??Error('IndexedDB request failed'));});
@@ -133,7 +134,6 @@ export async function openRoleStore(name='hwc-imposter-private-role-v1'){
      const cell=key({dna,agent});
      const t=db.transaction('trusted','readwrite',{durability:'strict'}),finished=done(t),s=t.objectStore('trusted');
      const prior=await req(s.get(cell));
-     const eq=(a,b)=>a instanceof Uint8Array&&b instanceof Uint8Array&&a.length===b.length&&a.every((x,i)=>x===b[i]);
      if(prior&&(attestation.epoch<prior.epoch||
        attestation.epoch>prior.epoch+1||
        (attestation.epoch===prior.epoch&&
@@ -169,13 +169,32 @@ export async function openRoleStore(name='hwc-imposter-private-role-v1'){
      if(old)s.put({...old,revoked:true});
      await finished;
    },
-   async reserve({dna,recipient,sender,commit,messageId}){
+   async reserve({dna,recipient,sender,commit,messageId,recoverSignature}){
      if(!(messageId instanceof Uint8Array)||messageId.length!==16)throw Error('invalid replay message id');
      // RoleCommit is independently signed. Reused IDs across rounds must fail.
      hash(commit,'commit');
      const id=[hash(dna,'dna'),hash(recipient,'recipient'),hash(sender,'sender'),hex(messageId)].join(':');
      const t=db.transaction('replay','readwrite',{durability:'strict'}),finished=done(t);
-     try{t.objectStore('replay').add({id,receivedAt:Date.now()});await finished;}catch(e){try{t.abort();}catch{}try{await finished;}catch{}throw Error('role delivery replay or persistence failure');}
+     const replay=t.objectStore('replay');
+     try {
+       if (recoverSignature !== undefined) {
+         if (!(recoverSignature instanceof Uint8Array) || recoverSignature.length !== 64)
+           throw Error('invalid recovery signature');
+         const previous=await req(replay.get(id));
+         if (previous) {
+           if (!eq(previous.recoverSignature,recoverSignature)) throw Error('different signed request');
+           await finished;
+           return false;
+         }
+       }
+       replay.add({id,receivedAt:Date.now(),recoverSignature});
+       await finished;
+       return true;
+     } catch {
+       try { t.abort(); } catch {}
+       try { await finished; } catch {}
+       throw Error('role delivery replay or persistence failure');
+     }
    },
  };
 }
