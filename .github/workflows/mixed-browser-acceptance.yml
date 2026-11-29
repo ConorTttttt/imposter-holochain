@@ -2,10 +2,12 @@ name: Unified Chromium and Firefox gameplay
 
 on:
   push:
-    branches: [integration/browser-unified-gameplay, feature/browser-sabotage, feature/browser-kills-and-ghosts]
+    branches: [integration/browser-extended-gameplay, feature/browser-kills-and-ghosts]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
+      - 'docs/browser-*-release.md'
+      - 'docs/browser-unified-integration-contract.md'
       - 'ci/sabotage/**'
       - 'ui/**'
       - 'ci/installed-role/browser-demo.patch'
@@ -22,7 +24,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Holo-Host/h2hc-linker
+          ref: cab242d32c988fe5e4e9fd06ebc82ed043541aa2
+          path: sabotage-gateway
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.96.1'
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ runner.temp }}/sabotage-gateway
+          key: browser-extended-h2hc
+      - name: Build the restricted candidate gateway
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev pkg-config build-essential
+          git fetch --no-tags origin "$(jq -er .gateway.recipe_commit release/browser-alpha/pins.json)"
+          mkdir -p "$RUNNER_TEMP/sabotage-gateway"
+          cp -a sabotage-gateway/. "$RUNNER_TEMP/sabotage-gateway/"
+          bash ci/sabotage/build-gateway.sh "$RUNNER_TEMP/sabotage-gateway" "$RUNNER_TEMP/candidate-gateway"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-extended-candidate-gateway
+          path: ${{ runner.temp }}/candidate-gateway/
+          if-no-files-found: error
   cloud-fixture:
+    needs: gateway
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unified, sabotage, four-player, kills]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -32,12 +74,11 @@ jobs:
         with:
           persist-credentials: false
       - id: pins
-        name: Read the unchanged operator pins
+        name: Read the native and extension source pins
         run: |
           for key in game_commit hwc_commit node_version; do
             printf '%s=%s\n' "$key" "$(jq -er ".${key}" release/browser-alpha/pins.json)" >> "$GITHUB_OUTPUT"
           done
-          printf 'gateway_run=%s\n' "$(jq -er '.gateway.run_id' release/browser-alpha/pins.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.pins.outputs.game_commit }}
@@ -63,24 +104,12 @@ jobs:
           cache-dependency-path: hwc/package-lock.json
       - uses: actions/download-artifact@v4
         with:
-          run-id: ${{ steps.pins.outputs.gateway_run }}
-          name: agent3-h2hc-p0-security-${{ steps.pins.outputs.gateway_run }}
-          github-token: ${{ github.token }}
-          path: gateway-artifact
-      - name: Verify the exact operator gateway
-        env:
-          GH_TOKEN: ${{ github.token }}
+          name: browser-extended-candidate-gateway
+          path: ${{ runner.temp }}/candidate-gateway
+      - name: Verify the candidate gateway download
         run: |
-          set -euo pipefail
-          repo_pins=release/browser-alpha/pins.json
-          artifact=$(jq -er .gateway.artifact_id "$repo_pins")
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" | jq -e --slurpfile pin "$repo_pins" '
-            (.expired | not) and
-            .workflow_run.id == $pin[0].gateway.run_id and
-            .workflow_run.head_sha == $pin[0].gateway.recipe_commit' >/dev/null
-          binary=gateway-artifact/role-gateway/h2hc-linker-linux-x86_64
-          printf '%s  %s\n' "$(jq -er .gateway.sha256 "$repo_pins")" "$binary" | sha256sum --check
-          test "$(cat gateway-artifact/role-gateway/h2hc-applied-source-commit.txt)" = "$(jq -er .gateway.source_commit "$repo_pins")"
+          gateway="$RUNNER_TEMP/candidate-gateway"
+          printf '%s  %s\n' "$(jq -er .sha256 "$gateway/pins.json")" "$gateway/h2hc-linker" | sha256sum --check
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -128,46 +157,16 @@ jobs:
           cat "$packages/SHA256SUMS"
       - uses: actions/upload-artifact@v4
         with:
-          name: mixed-browser-extension-packages
+          name: mixed-browser-extension-packages-${{ matrix.suite }}
           path: ${{ runner.temp }}/mixed-extension-packages/
           if-no-files-found: error
-      - uses: actions/checkout@v4
-        if: github.ref == 'refs/heads/feature/browser-sabotage' || github.ref == 'refs/heads/feature/browser-kills-and-ghosts'
-        with:
-          repository: Holo-Host/h2hc-linker
-          ref: cab242d32c988fe5e4e9fd06ebc82ed043541aa2
-          path: sabotage-gateway
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        if: github.ref == 'refs/heads/feature/browser-sabotage' || github.ref == 'refs/heads/feature/browser-kills-and-ghosts'
-        with:
-          toolchain: '1.96.1'
-          components: rustfmt
-      - uses: Swatinem/rust-cache@v2
-        if: github.ref == 'refs/heads/feature/browser-sabotage' || github.ref == 'refs/heads/feature/browser-kills-and-ghosts'
-        with:
-          workspaces: ${{ runner.temp }}/sabotage-gateway
-          key: browser-sabotage-h2hc
-          cache-on-failure: true
-      - name: Build the disposable sabotage gateway from pinned source
-        if: github.ref == 'refs/heads/feature/browser-sabotage' || github.ref == 'refs/heads/feature/browser-kills-and-ghosts'
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y libclang-dev pkg-config build-essential
-          git fetch --no-tags origin "$(jq -er .gateway.recipe_commit release/browser-alpha/pins.json)"
-          cp -a sabotage-gateway "$RUNNER_TEMP/sabotage-gateway"
-          bash ci/sabotage/prepare-gateway.sh "$RUNNER_TEMP/sabotage-gateway"
-          cd "$RUNNER_TEMP/sabotage-gateway"
-          export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-          cargo build --locked --bin h2hc-linker
-          sha256sum target/debug/h2hc-linker
       - name: Compile the patched Holochain 0.7 zomes
         run: |
           git -C game worktree add --detach "$RUNNER_TEMP/unified-native" HEAD
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-repeatable.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-unified.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-sabotage.patch"
+          git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-four-player.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-death.patch"
           cd "$RUNNER_TEMP/unified-native"
           nix develop --no-write-lock-file --command cargo check --locked -p game -p game_integrity --target wasm32-unknown-unknown
@@ -185,32 +184,29 @@ jobs:
           npm --prefix firefox run test --workspace @hwc/extension -- \
             src/background/firefox-restricted-role.test.ts src/background/firefox-direct-executor.test.ts \
             --minWorkers=1 --maxWorkers=2
-      - name: Complete two rounds on the same native network
+      - name: Run installed browser acceptance (${{ matrix.suite }})
         env:
           FIREFOX_BIN: ${{ steps.firefox.outputs.firefox-path }}
+          ACCEPTANCE_SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 >"$RUNNER_TEMP/geckodriver.local.log" 2>&1 &
           driver=$!
           trap 'kill "$driver" 2>/dev/null || true' EXIT
           curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
-          options=()
-          if [[ "$GITHUB_REF" == refs/heads/feature/browser-sabotage || "$GITHUB_REF" == refs/heads/feature/browser-kills-and-ghosts ]]; then
-            options+=(--sabotage-gateway "$RUNNER_TEMP/sabotage-gateway/target/debug/h2hc-linker")
-          fi
-          if [[ "$GITHUB_REF" == refs/heads/feature/browser-kills-and-ghosts ]]; then options+=(--kill-fixture); fi
+          gateway="$RUNNER_TEMP/candidate-gateway"
           python3 ci/alpha-operator/mixed-browser-run.py fixture --game game --hwc hwc --firefox firefox \
-            --gateway gateway-artifact/role-gateway/h2hc-linker-linux-x86_64 \
-            --candidate "$RUNNER_TEMP/unified-release" --caddy "$RUNNER_TEMP/caddy" --report "$RUNNER_TEMP/mixed-browser-evidence.json" "${options[@]}"
+            --gateway "$gateway/h2hc-linker" --candidate-gateway-pins "$gateway/pins.json" --suite "$ACCEPTANCE_SUITE" \
+            --candidate "$RUNNER_TEMP/unified-release" --caddy "$RUNNER_TEMP/caddy" --report "$RUNNER_TEMP/mixed-browser-evidence.json"
       - uses: actions/upload-artifact@v4
         with:
-          name: unified-browser-release-fixture
+          name: extended-browser-release-fixture-${{ matrix.suite }}
           path: ${{ runner.temp }}/unified-release/
           if-no-files-found: error
       - name: Upload only anonymous stage evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mixed-browser-cloud-evidence
+          name: mixed-browser-cloud-evidence-${{ matrix.suite }}
           path: ${{ runner.temp }}/mixed-browser-evidence.json
           if-no-files-found: warn

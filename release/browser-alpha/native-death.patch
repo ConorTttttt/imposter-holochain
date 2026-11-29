@@ -339,7 +339,7 @@ index 0000000..3b11c02
 +    must_get_valid_record(action)
 +}
 diff --git a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
-index 71da239..5b6c639 100644
+index 66e9d23..e7676e2 100644
 --- a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
 +++ b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
 @@ -24,6 +24,29 @@ fn browser_root(lobby: ActionHash) -> ExternResult<Record> {
@@ -372,73 +372,7 @@ index 71da239..5b6c639 100644
      records.push(root);
      Ok(records)
  }
-@@ -88,16 +111,20 @@ fn record_join(lobby: ActionHash, player: AgentPubKey, display_name: String) ->
- pub struct BrowserHostOptions {
-     pub display_name: String,
-     pub tasks_per_player: Option<u32>,
-+    #[serde(default)]
-+    pub player_count: Option<u16>,
- }
- 
--fn open_lobby(tasks_per_player: Option<u32>, code: String, existing: Option<&Record>, display_name: String) -> ExternResult<Record> {
-+fn open_lobby(tasks_per_player: Option<u32>, player_count: Option<u16>, code: String, existing: Option<&Record>, display_name: String) -> ExternResult<Record> {
-     let count = tasks_per_player.unwrap_or(1);
-+    let players = player_count.unwrap_or(3);
-+    if !matches!(players, 3 | 4) { return Err(browser_error("choose three or four players")); }
-     if !matches!(count, 1 | 3 | 6 | 18) { return Err(browser_error("invalid task count")); }
-     let root = if let Some(record) = existing {
-         record.action_address().clone()
-     } else {
-         create_entry(EntryTypes::Lobby(Lobby {
--            code: code.clone(), player_count: 3, impostor_count: 1, task_target: count * 2,
-+            code: code.clone(), player_count: players, impostor_count: 1, task_target: count * u32::from(players - 1),
-         }))?
-     };
-     // Publish the host's seat before advertising the code to guests.
-@@ -112,15 +139,17 @@ pub fn create_browser_lobby(input: BrowserHostOptions) -> ExternResult<Record> {
-     let lobbies = local_lobbies()?;
-     if let Some(latest) = lobbies.last() {
-         let lobby = app_entry::<Lobby>(latest).ok_or_else(|| browser_error("invalid local lobby"))?;
--        return open_lobby(input.tasks_per_player, lobby.code, Some(latest), input.display_name);
-+        return open_lobby(input.tasks_per_player, input.player_count, lobby.code, Some(latest), input.display_name);
-     }
-     let id: String = random_bytes(16)?.as_ref().iter().map(|b| format!("{b:02x}")).collect();
--    open_lobby(input.tasks_per_player, format!("{BROWSER_LOBBY_PREFIX}{id}"), None, input.display_name)
-+    open_lobby(input.tasks_per_player, input.player_count, format!("{BROWSER_LOBBY_PREFIX}{id}"), None, input.display_name)
- }
- 
- #[derive(Serialize, Deserialize, Debug)]
- pub struct NewBrowserGame {
-     pub tasks_per_player: Option<u32>,
-+    #[serde(default)]
-+    pub player_count: Option<u16>,
-     pub previous_lobby: ActionHash,
-     pub display_name: String,
- }
-@@ -145,11 +174,11 @@ pub fn new_browser_game(input: NewBrowserGame) -> ExternResult<Record> {
-                 app_entry::<RoleCommit>(r).is_some_and(|c| &c.lobby == latest.action_address())
-             })
-         {
--            return open_lobby(input.tasks_per_player, code, Some(latest), input.display_name);
-+            return open_lobby(input.tasks_per_player, input.player_count, code, Some(latest), input.display_name);
-         }
-         return Err(browser_error("stale lobby: open the host's latest game"));
-     }
--    open_lobby(input.tasks_per_player, code, None, input.display_name)
-+    open_lobby(input.tasks_per_player, input.player_count, code, None, input.display_name)
- }
- 
- #[derive(Serialize, Deserialize, Debug)]
-@@ -211,7 +240,7 @@ pub fn start_browser_round(action: ActionHash) -> ExternResult<CommitOnlyResult>
-     if records.iter().any(|r| app_entry::<GameResult>(r).is_some()) {
-         return Err(browser_error("this lobby is completed"));
-     }
--    let count = lobby.task_target.div_ceil(2) as usize;
-+    let count = lobby.task_target.div_ceil(u32::from(lobby.player_count - lobby.impostor_count)) as usize;
-     let dealt = ensure_role_commit_in(records, action.clone(), host, lobby)?;
-     let local = query(ChainQueryFilter::new().include_entries(true))?;
-     let task_list = if let Some(record) = local.iter()
-@@ -321,18 +350,12 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+@@ -325,18 +348,12 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
          return Err(browser_error("host private seal does not match the role commitment"));
      }
  
@@ -460,7 +394,7 @@ index 71da239..5b6c639 100644
          Some(outcome) => outcome,
          None if meltdown.is_some() => GameOutcome::ImpostorsWin,
          None => return Ok(None),
-@@ -348,9 +371,9 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+@@ -352,9 +369,9 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
          lobby: action.clone(), roles_reveal: reveal, outcome, impostors_alive, crew_alive,
          tasks_done, tasks_total: lobby.task_target,
          evidence: tasks.values().map(|r| r.action_address().clone())
@@ -472,7 +406,7 @@ index 71da239..5b6c639 100644
      };
      let record = create_entry(EntryTypes::GameResult(result.clone()))?;
      ensure_index(action.into(), &record)?;
-@@ -358,6 +381,21 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
+@@ -362,6 +379,21 @@ pub fn finish_browser_round(action: ActionHash) -> ExternResult<Option<GameResul
  }
  
  
@@ -494,7 +428,7 @@ index 71da239..5b6c639 100644
  #[hdk_extern]
  pub fn press_browser_emergency(action: ActionHash) -> ExternResult<Record> {
      let root = browser_root(action.clone())?;
-@@ -380,9 +418,11 @@ pub struct BrowserBallot<T> {
+@@ -384,9 +416,11 @@ pub struct BrowserBallot<T> {
      pub ballot: T,
  }
  
@@ -508,7 +442,7 @@ index 71da239..5b6c639 100644
          !view.active_meeting.is_some_and(|m| m.meeting == *meeting) {
          return Err(browser_error("ballot requires an active seat and the exact current meeting"));
      }
-@@ -391,18 +431,18 @@ fn active_browser_meeting(lobby: ActionHash, meeting: &ActionHash) -> ExternResu
+@@ -395,18 +429,18 @@ fn active_browser_meeting(lobby: ActionHash, meeting: &ActionHash) -> ExternResu
  
  #[hdk_extern]
  pub fn browser_commit_vote(input: BrowserBallot<CommitVote>) -> ExternResult<Record> {
@@ -669,7 +603,7 @@ index 220447d..c28ab12 100644
          }).collect::<ExternResult<Vec<_>>>()?
      };
 diff --git a/dnas/game/zomes/integrity/game_integrity/src/lib.rs b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
-index d67e71c..5d0bff5 100644
+index c531950..2adec8c 100644
 --- a/dnas/game/zomes/integrity/game_integrity/src/lib.rs
 +++ b/dnas/game/zomes/integrity/game_integrity/src/lib.rs
 @@ -130,11 +130,32 @@ pub struct Meeting {
@@ -713,7 +647,17 @@ index d67e71c..5d0bff5 100644
  }
  
  #[hdk_link_types]
-@@ -611,6 +633,8 @@ fn validate_browser_lobby_link(action: &TypedAction<CreateLinkData>) -> ExternRe
+@@ -472,7 +494,8 @@ pub fn validate(op: Op) -> ExternResult<ValidateCallbackResult> {
+     match op.flattened::<EntryTypes, LinkTypes>()? {
+         FlatOp::CreateEntry(OpEntry::CreateEntry { app_entry, action })
+         | FlatOp::CreateRecord(OpRecord::CreateEntry {
+-            app_entry: app_entry @ (EntryTypes::Lobby(_) | EntryTypes::RoleCommit(_) | EntryTypes::GameResult(_)),
++            app_entry: app_entry @ (EntryTypes::Lobby(_) | EntryTypes::RoleCommit(_) | EntryTypes::GameResult(_)
++                | EntryTypes::BrowserDeath(_) | EntryTypes::Meeting(Meeting { browser_commit: Some(_), .. })),
+             action,
+         }) => {
+             validate_entry(app_entry, action)
+@@ -615,6 +638,8 @@ fn validate_browser_lobby_link(action: &TypedAction<CreateLinkData>) -> ExternRe
          get_role_commit(&r.role_commit)?.0.lobby
      } else if let Some(r) = entry.to_app_option::<GameResult>().ok().flatten() {
          r.lobby
@@ -722,21 +666,7 @@ index d67e71c..5d0bff5 100644
      } else if let Some(m) = entry.to_app_option::<Meeting>().ok().flatten() {
          m.lobby
      } else if let Some(v) = entry.to_app_option::<VoteCommit>().ok().flatten() {
-@@ -665,7 +689,12 @@ fn validate_entry(
-             if l.code.starts_with(BROWSER_LOBBY_PREFIX) {
-                 if !browser_lobby_code_valid(&l.code)
-                     || !matches!(parse_game_seed(&dna_info()?.modifiers.network_seed), Ok(SeedOwner::Host(_)))
--                    || (l.player_count, l.impostor_count) != (3, 1) || !matches!(l.task_target, 1 | 2 | 6 | 12 | 36) {
-+                    || l.impostor_count != 1
-+                    || !match l.player_count {
-+                        3 => matches!(l.task_target, 1 | 2 | 6 | 12 | 36),
-+                        4 => matches!(l.task_target, 3 | 9 | 18 | 54),
-+                        _ => false,
-+                    } {
-                     return invalid("invalid host-bound browser lobby code or settings");
-                 }
-                 if let Some(previous) = browser_previous_result(&l.code) {
-@@ -769,12 +798,40 @@ fn validate_entry(
+@@ -787,12 +812,46 @@ fn validate_entry(
              valid()
          }
  
@@ -749,6 +679,12 @@ index d67e71c..5d0bff5 100644
 +                || action.timestamp() <= dealt_at || death.request == [0; 32] || !death.valid_position()
 +            {
 +                return invalid("invalid browser death host, victim, receipt, or round ancestry");
++            }
++            if prior_entry_matches::<BrowserDeath>(&action, Some(death.role_commit.clone()), |prior| {
++                prior.role_commit == death.role_commit
++                    && (prior.victim_seat == death.victim_seat || prior.request == death.request)
++            })? {
++                return invalid("victim or receipt already has a death on the host chain");
 +            }
 +            valid()
 +        }
@@ -778,7 +714,7 @@ index d67e71c..5d0bff5 100644
              }
              if m.trigger == MeetingTrigger::BodyReport && m.body.is_none() {
                  return invalid("a body report must name the body");
-@@ -948,6 +1005,23 @@ fn validate_game_result(gr: GameResult, author: &AgentPubKey, at: Timestamp) ->
+@@ -973,6 +1032,23 @@ fn validate_game_result(gr: GameResult, action: &TypedAction<CreateData>) -> Ext
              if browser { return invalid("browser result evidence must be a task completion"); }
              continue;
          };
@@ -802,46 +738,3 @@ index d67e71c..5d0bff5 100644
          if browser && Ejection::try_from(&entry).is_ok() {
              let ejection = Ejection::try_from(&entry).unwrap();
              if ejection.role_commit != roles_reveal.role_commit || get_meeting(&ejection.meeting)?.0.lobby != gr.lobby {
-diff --git a/scripts/browser-poc-build.sh b/scripts/browser-poc-build.sh
-index 2609871..ef0d1d8 100644
---- a/scripts/browser-poc-build.sh
-+++ b/scripts/browser-poc-build.sh
-@@ -19,23 +19,23 @@ for cmd in git npm cargo node sha256sum; do
- done
- git -C "$ROOT" cat-file -e "$PIN^{commit}" || fail 'pinned commit missing'
- git -C "$ROOT" merge-base --is-ancestor "$PIN" HEAD || fail 'not based on pinned commit'
--# Allow only the reviewed coordinator role-authorization source to change;
--# preserve pinned native integrity, DNA manifests and build dependencies.
-+# Allow only the reviewed native game lifecycle and role authorization source
-+# to change. Keep manifests, dependencies, and other native source pinned.
- INPUTS=(Cargo.toml Cargo.lock flake.nix flake.lock dnas/game scripts/in-nix.sh package.json
-   ':(exclude)dnas/game/zomes/coordinator/game/src/lib.rs'
-   ':(exclude)dnas/game/zomes/coordinator/game/src/recipient_keys.rs'
-+  ':(exclude)dnas/game/zomes/coordinator/game/src/browser_lobbies.rs'
-   ':(exclude)dnas/game/zomes/integrity/game_integrity/src/lib.rs'
-   ':(exclude)dnas/game/zomes/integrity/game_integrity/src/recipient_keys.rs')
- git -C "$ROOT" diff --quiet "$PIN" HEAD -- "${INPUTS[@]}" || fail 'pinned DNA/build dependencies changed; review first'
- git -C "$ROOT" diff --quiet "$PIN" -- "${INPUTS[@]}" || fail 'working tree contains DNA/build source changes'
--# Verify the legacy integrity rules are byte-identical to the original pin
--# after removing ONLY the explicitly reviewed attestation glue.
-+# Verify the immutable base source before adding the release-owned browser
-+# lobby overlay. The release checkout supplies the only applied patch.
- python3 - "$PIN" "$ROOT" <<'PY'
--from pathlib import Path
- import subprocess, sys
- pin, root = sys.argv[1:]
- path = "dnas/game/zomes/integrity/game_integrity/src/lib.rs"
--current = (Path(root) / path).read_text()
-+current = subprocess.check_output(["git", "-C", root, "show", f"HEAD:{path}"], text=True)
- additions = [
-     "mod recipient_keys;\npub use recipient_keys::*;\n",
-     "    RecipientKeyAttestation(RecipientKeyAttestation),\n",
-@@ -48,7 +48,7 @@ for fragment in additions:
-     current = current.replace(fragment, "", 1)
- pinned = subprocess.check_output(["git", "-C", root, "show", f"{pin}:{path}"], text=True)
- assert current == pinned, "legacy native integrity rules changed; refuse unreviewed build"
--print("Native legacy integrity byte-for-byte preservation: PASS")
-+print("Native base integrity pin: PASS")
- PY
- REV=$(git -C "$ROOT" rev-parse HEAD)
- TAG=$(printf %s "$SEED" | sha256sum | cut -c1-16)

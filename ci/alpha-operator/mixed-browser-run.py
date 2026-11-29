@@ -202,8 +202,8 @@ def fixture(args, scratch):
     host_file = scratch / "host.pub"
     config = {
         "mode": "fixture", "frontend": front, "gateway": gateway, "fixtureSpki": spki,
-        "sabotageFixture": bool(args.sabotage_gateway),
-        "killFixture": args.kill_fixture,
+        "acceptanceSuite": args.suite,
+        "sabotageFixture": args.suite in ("sabotage", "kills"),
         "fixtureSecret": str(paths["admin_secret_file"]), "hostFile": str(host_file),
         "fixtureAdmissionDb": str(paths["gateway_session_db"]),
         "profiles": list(map(str, profiles)), "hwc": str(args.hwc),
@@ -218,7 +218,8 @@ def fixture(args, scratch):
         release = scratch / "release"
         env = {**os.environ, "BROWSER_ALPHA_CI_PROFILE": "1"}
         run_checked(["bash", str(RELEASE / "build.sh"), str(args.game), str(args.hwc), host,
-                     seed, str(args.gateway), str(release)], "EXACT_FIXTURE_RELEASE_BUILD", log, env=env)
+                     seed, str(args.gateway), str(release),
+                     *([str(args.candidate_gateway_pins)] if args.candidate_gateway_pins else [])], "EXACT_FIXTURE_RELEASE_BUILD", log, env=env)
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         manifest = verify(release, revision, "EPHEMERAL_CI_ONLY")
         archive = scratch / "chromium-runtime.zip"
@@ -226,26 +227,30 @@ def fixture(args, scratch):
         gate("EXACT_CHROMIUM_RELEASE_BUILD", digest(archive) == digest(release / EXTENSION))
         print("EXACT_FIXTURE_RELEASE_BUILD=PASS", flush=True)
         print("Fixture DNA", manifest["game"]["dna_hash"], flush=True)
-        for item in (HAPP, "chromium-hwc.zip", "firefox-desktop-hwc.zip", "backend/movement-relay.mjs"):
+        for item in ("backend/game.dna", GATEWAY, HAPP, "chromium-hwc.zip", "firefox-desktop-hwc.zip", "backend/movement-relay.mjs"):
             print(manifest["artifacts"][item], item, flush=True)
         activate_site(paths["static_root"], release_files(release, public))
         gateway_env = {**gateway_environment(public, paths), "RUST_LOG": "warn,h2hc_linker::routes::publish=info"}
-        fixture_gateway = args.sabotage_gateway or release / GATEWAY
-        with service([str(fixture_gateway), "--address", "127.0.0.1", "--port", "8090"],
+        with service([str(release / GATEWAY), "--address", "127.0.0.1", "--port", "8090"],
                      8090, scratch, gateway_env), patch.dict(os.environ, {"SSL_CERT_FILE": str(authority)}):
             with log.open("a") as stream, redirect_stdout(stream):
                 remote_preflight(public, release)
             with authorities(args.game, release, scratch / "native", log):
-                with service(["node", str(release / "backend/movement-relay.mjs"), front, str(movement_port),
-                              "33555", str(paths["gateway_session_db"])], movement_port, scratch, {**os.environ, "IMPOSTER_FIXTURE_AUDIT": "1"}):
-                    try:
-                        launch("round", config_with_release(config, manifest), scratch, args.report)
-                    finally:
-                        counts = {}
-                        for line in (scratch / f"{movement_port}.local.log").read_text().splitlines():
+                config["fixtureRelay"] = {
+                    "script": str(release / "backend/movement-relay.mjs"),
+                    "port": movement_port,
+                    "log": str(scratch / "movement.local.log"),
+                }
+                try:
+                    launch("round", config_with_release(config, manifest), scratch, args.report)
+                finally:
+                    relay_log = Path(config["fixtureRelay"]["log"])
+                    counts = {}
+                    if relay_log.exists():
+                        for line in relay_log.read_text().splitlines():
                             if re.fullmatch(r"RELAY_[A-Z_]+", line):
                                 counts[line] = counts.get(line, 0) + 1
-                        print("Relay stages", counts, flush=True)
+                    print("Relay stages", counts, flush=True)
         if args.candidate:
             from shutil import copytree
             copytree(release, args.candidate)
@@ -445,9 +450,8 @@ def main():
         cloud.add_argument("--" + field, type=lambda path: Path(path).resolve(), required=True)
     live = sub.add_parser("operator")
     cloud.add_argument("--candidate", type=Path)
-    cloud.add_argument("--sabotage-gateway", type=lambda path: Path(path).resolve(),
-                       help="use a separately built sabotage gateway only on this disposable fixture")
-    cloud.add_argument("--kill-fixture", action="store_true")
+    cloud.add_argument("--suite", choices=["unified", "sabotage", "four-player", "kills"], default="unified")
+    cloud.add_argument("--candidate-gateway-pins", type=lambda path: Path(path).resolve())
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
     live.add_argument("--round", action="store_true")
@@ -463,6 +467,8 @@ def main():
     if args.mode == "operator":
         run_operator(args)
         return
+    if args.suite in ("sabotage", "kills") and not args.candidate_gateway_pins:
+        parser.error("This suite requires the packaged candidate gateway")
     if args.report.exists():
         raise SystemExit("Use a new evidence path")
     try:

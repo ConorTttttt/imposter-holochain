@@ -1,5 +1,7 @@
 /** Exercise stock, installed HWC through the operator UI and its restricted own-role read. */
-import {readFileSync, writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {closeSync, openSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
@@ -16,6 +18,25 @@ const report = {suite: 'mixed-desktop', status: 'INCOMPLETE', stages: {}};
 let reportPath;
 let stage = 'CONFIGURATION';
 const browsers = [];
+let relayProcess;
+
+async function stopFixtureRelay() {
+  if (!relayProcess || relayProcess.exitCode !== null || relayProcess.signalCode !== null) return;
+  const stopped = once(relayProcess, 'exit');
+  relayProcess.kill();
+  await stopped;
+}
+
+async function startFixtureRelay(config) {
+  const {script, port, log} = config.fixtureRelay;
+  const fd = openSync(log, 'a', 0o600);
+  try {
+    relayProcess = spawn(process.execPath, [script, config.frontend, String(port), '33555', config.fixtureAdmissionDb], {
+      env: {...process.env, IMPOSTER_FIXTURE_AUDIT: '1'}, stdio: ['ignore', fd, fd],
+    });
+  } finally { closeSync(fd); }
+  await until(async () => (await fetch('http://127.0.0.1:' + port)).status === 404, 25000);
+}
 
 function requireCheck(valid, code = stage) {
   if (!valid) throw new AcceptanceFailure(code);
@@ -222,7 +243,7 @@ async function allow(config, method, agent, host = false) {
   if (method === 'POST') {
     body.capabilities = gatewayCapabilities(host);
     if (!host && config.sabotageFixture) body.capabilities.push('game_sabotage_request');
-    if (!host && config.killFixture) body.capabilities.push('game_kill_request');
+    if (!host && config.acceptanceSuite === 'kills') body.capabilities.push('game_kill_request');
   }
   const response = await fetch('http://127.0.0.1:8090/admin/agents', {
     method, redirect: 'error', signal: AbortSignal.timeout(10000),
@@ -420,6 +441,7 @@ async function main(config, command) {
   }
   requireCheck(['preflight', 'round'].includes(command));
   const fixture = config.mode === 'fixture';
+  if (fixture) await step('NATIVE_MOVEMENT_RELAY_READY', () => startFixtureRelay(config));
   const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
   await step('EXTENSIONS_LOADED', async () => {
     browsers.push(await launchChromium(config, config.profiles[0]));
@@ -485,13 +507,19 @@ async function main(config, command) {
     });
   }
   if (command === 'round') {
-    const accept = config.killFixture
+    const accept = config.acceptanceSuite === 'kills'
       ? (await import('../sabotage/mixed-browser-kills.mjs')).acceptBrowserKills
       : config.sabotageFixture
       ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
       : acceptRepeatableBrowserLobbies;
     await accept({
       agents, browsers, dna: config.dna, step, until,
+      fourPlayer: config.acceptanceSuite === 'four-player',
+      interruptRelay: fixture ? async observeOutage => {
+        await stopFixtureRelay();
+        await observeOutage();
+        await startFixtureRelay(config);
+      } : null,
       async restart(index, label) {
         const previous = browsers[index];
         await previous.close();
@@ -520,7 +548,8 @@ async function main(config, command) {
     });
   }
   report.status = command === 'round'
-    ? config.killFixture ? 'KILL_ROUNDS_VERIFIED' : config.sabotageFixture ? 'SABOTAGE_ROUNDS_VERIFIED' : fixture ? 'REPEATABLE_ROUNDS_VERIFIED' : 'ROUND_VERIFIED'
+    ? {kills: 'KILL_ROUNDS_VERIFIED', sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
+      unified: 'REPEATABLE_ROUNDS_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();
 }
@@ -537,6 +566,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(report.failure + '=FAIL');
     process.exitCode = 1;
   } finally {
+    await stopFixtureRelay();
     const closed = await Promise.allSettled(browsers.map(browser => browser.close()));
     if (report.mode === 'operator' && !process.exitCode && closed.some(result => result.status === 'rejected')) {
       report.status = 'FAILED';

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 6 ]]; then
-  echo 'Usage: build.sh <pinned-game-checkout> <pinned-HWC-checkout> <host-public-key> <seed> <pinned-gateway> <new-output-dir>' >&2
+if [[ $# != 6 && $# != 7 ]]; then
+  echo 'Usage: build.sh <pinned-game-checkout> <pinned-HWC-checkout> <host-public-key> <seed> <pinned-gateway> <new-output-dir> [candidate-gateway-pins.json]' >&2
   exit 2
 fi
 rc=$(cd "$(dirname "$0")" && pwd)
@@ -28,7 +28,15 @@ test "$(node --version)" = "$node_version" || fail "use Node $node_version"
 [[ "$seed" == "g1.$host."* ]] || fail 'the seed must bind the supplied public host key'
 test -f "$gateway" || fail 'the accepted gateway executable is missing'
 node "$game/scripts/browser-poc-lib.mjs" validate-seed "$seed"
-printf '%s  %s\n' "$(jq -er .gateway.sha256 "$rc/pins.json")" "$gateway" | sha256sum --check
+gateway_options=()
+if [[ $# == 7 ]]; then
+  gateway_pins=$(realpath "$7")
+  gateway_sha=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' "$gateway_pins")
+  gateway_options+=(--candidate-gateway-pins "$gateway_pins")
+else
+  gateway_sha=$(jq -er .gateway.sha256 "$rc/pins.json")
+fi
+printf '%s  %s\n' "$gateway_sha" "$gateway" | sha256sum --check
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -45,6 +53,7 @@ git -C "$game" apply "$rc/native-repeatable.patch"
 git -C "$game" apply "$rc/native-unified.patch"
 git -C "$game" apply --check "$rc/native-sabotage.patch"
 git -C "$game" apply "$rc/native-sabotage.patch"
+git -C "$game" apply "$rc/native-four-player.patch"
 git -C "$game" apply "$rc/native-death.patch"
 source_epoch=$(git -C "$game" show -s --format=%ct HEAD)
 native_identity=UNVERIFIED_OPERATOR_INPUT
@@ -88,5 +97,5 @@ python3 "$rc/package.py" assemble "$output" --native "$native" \
   --extension "$scratch/hwc/packages/extension/dist-chrome" --gateway "$gateway" \
   --relay "$scratch/movement-relay.mjs" --firefox "$scratch/firefox-package/firefox-desktop-hwc.zip" \
   --demo "$scratch/browser-demo.html" --release-commit "$(git -C "$repo" rev-parse HEAD)" \
-  --identity "$package_identity" \
+  --identity "$package_identity" "${gateway_options[@]}" \
   --node-version "$(node --version)" --npm-version "$(npm --version)"

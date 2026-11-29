@@ -17,6 +17,12 @@ The gameplay and repeatable branches both changed the mixed-browser workflow, fi
 
 The existing hosted evidence covers the individual inputs. The Chromium persistence job ran at 1e497bbc566cd3ccdb2e5a7369d08bb632c2b934. Its result covers persistence at that revision. [Gameplay](https://github.com/ConorTttttt/imposter-holochain/actions/runs/44545282579) · [Repeatable lobbies](https://github.com/ConorTttttt/imposter-holochain/actions/runs/44579828513) · [Chromium persistence](https://github.com/ConorTttttt/imposter-holochain/actions/runs/44580406538) · [Candidate runs](https://github.com/ConorTttttt/imposter-holochain/actions?query=branch%3Aintegration%2Fbrowser-unified-gameplay)
 
+## Hosted verification
+
+Commit 31f52d6b10c8c51f08ecb5e42d55157afb832629 passed two consecutive mixed-browser rounds on one installation with a changed Chromium guest. Both rounds verified both guest receipts, movement, collision, camera, chat and native task progress. The first ended by task completion after a skip vote. The second ended by ejection. Both native results remained independently retrievable. The run also verified Chromium and Firefox process restart, Firefox gateway reauthorization and rejection of an unseated relay client. Fixture release artifact 15271158202 has container SHA-256 4a4786abe72c88c93255d19a3ca232ca2cac785e88490e30290759e506ac8423. [Two-round acceptance](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46164276660)
+
+Separate runs verified the installed encrypted-role receiver and three-process Chromium persistence. Earlier runs failed at lobby chat or first-round progression. The PR records subsequent run results and artifact identifiers. [Receiver security](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46163757706) · [Chromium persistence](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46121442336)
+
 ## Build on Ubuntu
 
 Use Node 22.22.0, Git, jq, Python 3, npm, Nix with flakes and the Holochain 0.7.0 environment from the pinned game checkout. Use the public host key obtained in the candidate Chromium profile at the candidate origin. The build verifies the pinned gateway executable and the clean native game source. Prepare separate pinned game and HWC checkouts at the revisions in release/browser-alpha/pins.json. Run from the candidate repository root.
