@@ -51,7 +51,7 @@ def main():
                             'else if(pending.operation==="role_delivery_v1") this.restrictedRoleAcks.deliveries++;')
         if path == background:
             body = replace_once(body, '      "host_role_opening",\n',
-                                '      "host_role_opening",\n      "apply_browser_sabotage",\n      "start_local_browser_sabotage",\n      "apply_browser_kill",\n      "start_local_browser_kill",\n      "scan_browser_medbay",\n', path)
+                                '      "host_role_opening",\n      "apply_browser_sabotage",\n      "start_local_browser_sabotage",\n      "apply_browser_kill",\n      "start_local_browser_kill",\n      "scan_browser_medbay",\n      "scan_role",\n', path)
             needle = '"publish_signed_recipient_key_attestation","lookup_recipient_key","commit_roles_only"'
             body = replace_once(body, needle, needle + ',\n        "apply_browser_sabotage","start_local_browser_sabotage","repair_browser_sabotage","apply_browser_kill","start_local_browser_kill","scan_browser_medbay"', path)
             needle = '    // Build cell_id from context\n    logZome.trace'

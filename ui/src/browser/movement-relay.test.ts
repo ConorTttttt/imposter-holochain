@@ -70,6 +70,10 @@ test("movement relay binds coordinates to a signed agent and rejects replay and 
   const updates = once(recipient, "message");
   sender.send(JSON.stringify([1200, 200]));
   assert.deepEqual(JSON.parse((await updates)[0].toString()), [alice.agent, 1200, 200]);
+  await delay(60);
+  const hidden = once(recipient, "message");
+  sender.send(JSON.stringify([1000, 260, true]));
+  assert.deepEqual(JSON.parse((await hidden)[0].toString()), [alice.agent, 1000, 260, true]);
   const chat = { k: "chat", id: "0123456789abcdef", meeting: "lobby:" + lobby, text: "Hello!" };
   const incoming = once(recipient, "message");
   sender.send(JSON.stringify(chat));

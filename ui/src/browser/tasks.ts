@@ -44,7 +44,7 @@ export function nearbyTask(point: Point, tasks: TaskDef[], done: ReadonlySet<num
   return nearest;
 }
 
-export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement, repairAtPlayer: () => boolean) {
+export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement, repairAtPlayer: () => boolean, playCompletion: (scan: boolean) => void) {
   const use = panel.querySelector<HTMLButtonElement>("#use-console")!;
   const list = panel.querySelector<HTMLElement>("#console-tasks")!;
   const dialog = panel.querySelector<HTMLDialogElement>("#console-game")!;
@@ -98,6 +98,7 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
       }
       if (state?.scope === scope && state.role === role) {
         pending.add(taskId);
+        playCompletion(scan);
         status.textContent = title + " complete.";
       }
     } catch {
