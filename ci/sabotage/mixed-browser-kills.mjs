@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {prepareMovement, walk} from '../alpha-operator/gameplay-checks.mjs';
+import {exactView} from '../alpha-operator/repeatable-browser-acceptance.mjs';
 import {raw, hash, native, denied, tap} from './mixed-browser-sabotage.mjs';
 
 const names = ['Map Host', 'Map Chrome', 'Map Chrome B', 'Map Firefox'];
@@ -234,25 +235,37 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     return views;
   });
 
-  await step('KILL_HOST_EXTENSION_RESTART_PRESERVES_NATIVE_DEATH_AND_RESULT', async () => {
-    // The host extension processed the guest kill. Relaunch Chromium with the
-    // same persistent profile and require its installed Lair identity and DNA.
+  await step('KILL_HOST_EXTENSION_PROCESS_RESTARTED', async () => {
+    // Keep the host's installed Lair identity and DNA in the persistent profile.
     await restart(0, 'KILL_HOST');
     host = browsers[0];
-    await until(() => host.evaluate(() =>
-      document.getElementById('connection-state').dataset.status === 'ready'));
-    assert.equal(hash(await native(host, 'get_selected_browser_lobby')), three.lobby);
+    await until(() => host.evaluate(code =>
+      document.getElementById('active-code').textContent === code &&
+      document.getElementById('round-state').textContent === 'Phase: Ended · Impostors win',
+    beforeRestart.code));
     await prepareMovement(host, names[0]);
+  });
 
-    const assertCommittedDeath = async () => {
-      const afterRestart = await state(0, three.lobby);
-      assert.equal(hash(afterRestart.browser_sabotage.role_commit), three.commit);
-      assert.ok(own(victim3, afterRestart).dead);
-      assert.deepEqual(afterRestart.result, beforeRestart.result);
-      assert.deepEqual(afterRestart.bodies, beforeRestart.bodies);
-    };
+  const assertCommittedDeath = async () => {
+    const afterRestart = await state(0, three.lobby);
+    assert.equal(afterRestart.phase, 'ended');
+    assert.ok(own(victim3, afterRestart).dead);
+    assert.deepEqual(afterRestart.result, beforeRestart.result);
+    assert.deepEqual(afterRestart.bodies, beforeRestart.bodies);
+  };
+  await step('KILL_HOST_EXTENSION_RESTART_PRESERVES_NATIVE_DEATH_AND_RESULT', async () => {
+    assert.equal(hash(await native(host, 'get_selected_browser_lobby')), three.lobby);
+    // Finished rounds omit the live sabotage projection. Verify the
+    // commitment using the public native authority's exact historical view.
+    const view = await exactView(host, three.lobby, three.commit);
+    assert.equal(view.phase, 'ended');
+    assert.equal(hash(view.lobby_action), three.lobby);
+    assert.equal(hash(view.role_commit_action), three.commit);
+    assert.ok(view.seats.find(seat => hash(seat.agent) === agents[victim3])?.dead);
     await assertCommittedDeath();
+  });
 
+  await step('KILL_HOST_RESTART_REJECTS_A_NEW_REQUEST_FOR_THE_SAME_VICTIM', async () => {
     // A fresh signed-frame retry after a lost response is covered in receiver
     // tests. The ended round must reject a new request for the same target.
     const originalBody = beforeRestart.bodies[0];

@@ -69,7 +69,7 @@ function typeCode(browser, value) {
   }, value);
 }
 
-function exactView(browser, lobby, commit) {
+export function exactView(browser, lobby, commit) {
   return native(browser, 'get_authoritative_game_view', {
     expected_lobby: raw(lobby), expected_role_commit: raw(commit),
   });
