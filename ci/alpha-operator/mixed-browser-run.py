@@ -221,8 +221,27 @@ def fixture(args, scratch):
                              for n in range(100))
             samples.writeframes(cycle * 480)
         config["voiceFixture"] = str(tone)
-    with service([str(args.caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
-                 front_port, scratch, caddy_env):
+    with ExitStack() as services:
+        if config.get("voiceFixture"):
+            port = free_port()
+            turn = scratch / "turn.conf"
+            secret = secrets.token_hex(32)
+            turn.write_text("\n".join((
+                "listening-ip=127.0.0.1", f"listening-port={port}", "relay-ip=127.0.0.1",
+                "realm=imposter-voice-fixture", "use-auth-secret", f"static-auth-secret={secret}",
+                "no-tls", "no-dtls", "no-cli", "allow-loopback-peers", "no-multicast-peers",
+                "min-port=49600", "max-port=49900", "log-file=stdout",
+                f"pidfile={scratch / 'turn.pid'}",
+            )))
+            turn.chmod(0o600)
+            services.enter_context(service(["turnserver", "-c", str(turn)], port, scratch, os.environ))
+            services.enter_context(patch.dict(os.environ, {
+                "IMPOSTER_VOICE_TURN": f"turn:127.0.0.1:{port}?transport=tcp",
+                "IMPOSTER_VOICE_TURN_SECRET": secret,
+                "IMPOSTER_VOICE_ICE_POLICY": "relay" if args.suite == "voice-four" else "all",
+            }))
+        services.enter_context(service([str(args.caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
+                                       front_port, scratch, caddy_env))
         launch("bootstrap", config, scratch, args.report)
         host = host_file.read_text().strip()
         seed = "g1." + host + "." + secrets.token_hex(16)

@@ -27,12 +27,13 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
 
   http.on("upgrade", (request, socket, head) => {
     const protocol = request.headers["sec-websocket-protocol"];
-    if (request.url !== MOVEMENT_PATH || request.headers.origin !== origin || server.clients.size + voiceServer.clients.size >= 128 ||
+    const target = protocol === VOICE_PROTOCOL ? voiceServer : server;
+    const maxClients = protocol === VOICE_PROTOCOL ? 64 : 128;
+    if (request.url !== MOVEMENT_PATH || request.headers.origin !== origin || target.clients.size >= maxClients ||
         (protocol !== undefined && protocol !== VOICE_PROTOCOL)) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
-    const target = protocol === VOICE_PROTOCOL ? voiceServer : server;
     target.handleUpgrade(request, socket, head, (connection) => target.emit("connection", connection));
   });
 
@@ -47,19 +48,21 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
     let alive = true;
     const deadline = setTimeout(() => connection.close(1008), 7000);
     const heartbeat = setInterval(async () => {
-      if (seat) {
-        try {
-          if (!membership.admitted(seat.dna, seat.agent) || !await membership.seated(seat.lobby, seat.agent, voice))
-            return connection.close(1008);
-        } catch {
-          return connection.close(1008);
-        }
-      }
       if (alive) {
         alive = false;
         connection.ping();
       } else {
-        connection.terminate();
+        return connection.terminate();
+      }
+      if (!seat) return;
+      const deadline = setTimeout(() => connection.close(1008), 5000);
+      try {
+        if (!membership.admitted(seat.dna, seat.agent) || !await membership.seated(seat.lobby, seat.agent, voice))
+          connection.close(1008);
+      } catch {
+        connection.close(1008);
+      } finally {
+        clearTimeout(deadline);
       }
     }, 10000);
     connection.on("error", () => connection.terminate());

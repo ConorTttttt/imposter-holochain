@@ -3,7 +3,11 @@ import {setTimeout as delay} from 'node:timers/promises';
 
 async function stats(browser) {
   return browser.evaluate(() => new Promise(resolve => {
-    window.dispatchEvent(new CustomEvent('imposter:voice-diagnostics', {detail: resolve}));
+    const timeout = setTimeout(() => resolve(null), 3000);
+    window.dispatchEvent(new CustomEvent('imposter:voice-diagnostics', {detail: result => {
+      clearTimeout(timeout);
+      resolve(result);
+    }}));
   }));
 }
 
@@ -40,7 +44,14 @@ export function browserVoiceAcceptance({browsers, step, until, interruptRelay, r
   const chromium = 0, firefox = 3;
 
   async function measure(players) {
-    const first = await allAudio(players, until);
+    let first;
+    try {
+      first = await allAudio(players, until);
+    } catch (error) {
+      // This view contains enumerated states, counts and signal levels only.
+      report.initialMediaDiagnostics = await Promise.all(players.map(browser => stats(browser).catch(() => null)));
+      throw error;
+    }
     const start = performance.now();
     await delay(2000);
     const second = await allAudio(players, until);
@@ -57,6 +68,7 @@ export function browserVoiceAcceptance({browsers, step, until, interruptRelay, r
         uploadBitsPerSecond: Math.round((sum(view.peers, 'bytesSent') - sum(first[index].peers, 'bytesSent')) * 8000 / ms),
         downloadBitsPerSecond: Math.round((sum(view.peers, 'bytesReceived') - sum(first[index].peers, 'bytesReceived')) * 8000 / ms),
         receivedRms: Number(Math.max(...view.peers.map(peer => peer.rms)).toFixed(5)),
+        candidateTypes: view.peers.map(peer => [peer.localCandidate, peer.remoteCandidate]),
       };
     });
     return {sampleMs: ms, browsers: metrics};
@@ -75,6 +87,10 @@ export function browserVoiceAcceptance({browsers, step, until, interruptRelay, r
         await Promise.all(players.map(async browser => assert.equal((await stats(browser)).mic, false)));
         await Promise.all(players.map(browser => enabled(browser, until)));
         report[prefix] = await measure(players);
+        if (prefix === 'FOUR_PLAYER') {
+          assert(report[prefix].browsers.every(browser => browser.candidateTypes.every(([local, remote]) =>
+            local === 'relay' && remote === 'relay')));
+        }
       });
       if (prefix !== 'GAME_1') return;
       await step('VOICE_MUTE_DEAFEN_AND_PUSH_TO_TALK', async () => {
@@ -99,6 +115,9 @@ export function browserVoiceAcceptance({browsers, step, until, interruptRelay, r
           until(async () => (await stats(guest)).peers.some(peer => peer.rms > 0.004), 5000)]);
         await until(async () => (await stats(guest)).peers.every(peer => peer.rms < 0.001));
         await button(host, 'voice-ptt');
+        await button(host, 'voice-microphone');
+        await enabled(guest, until);
+        await until(async () => (await stats(host)).peers.some(peer => peer.rms > 0.004));
         await Promise.all(players.map(browser => enabled(browser, until)));
       });
       await step('VOICE_RECOVERS_AFTER_ACTUAL_RELAY_PROCESS_RESTART', async () => {

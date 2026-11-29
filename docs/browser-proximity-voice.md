@@ -1,13 +1,66 @@
 # Authenticated browser proximity voice
 
-The working base is `integration/browser-extended-gameplay` at `9afe05959cf4a735e5da7c64e0337da4bc422405`. It includes the accepted movement and chat implementation from `94b0f7930344dbaab4da8deeb23c1088ba41829b` and the extended sabotage interfaces.
+Draft implementation on `feature/browser-proximity-voice`, based on extended gameplay at `9afe05959cf4a735e5da7c64e0337da4bc422405`. It includes the previously accepted movement and chat relay from `94b0f7930344dbaab4da8deeb23c1088ba41829b`. [Draft PR](https://github.com/ConorTttttt/imposter-holochain/pull/18) · [Extended integration](https://github.com/ConorTttttt/imposter-holochain/pull/16) · [Accepted movement and chat](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46196169333)
 
-## Design
+## Controls and media
 
-Use the authenticated movement relay for WebRTC discovery and recipient-specific audio negotiation. Keep the existing origin, installed DNA, native Lobby, HWC agent, gateway admission and membership recheck boundaries. Each signal must belong to a single authenticated Lobby and a current peer connection attempt. RTP media travels through WebRTC.
+Select **Enable voice** to join and listen. Select **Start microphone** separately to grant capture for the selected input. **Release microphone**, **Disable voice**, leaving the selected Lobby, and reloading release the track. Signalling loss closes the peer connections. A transient relay restart preserves the mic choice in the current page, and a policy rejection releases the mic.
 
-The desktop implementation in `ui/src/peerkit/voice.ts` uses one audio connection per peer, a deterministic offerer, a shared Web Audio output bus and a separate gain and analyser for each received track. The browser implementation can apply these patterns above the authenticated relay. The desktop PeerKit data channel is the signalling transport for the desktop game.
+**Mute** detaches the microphone from all senders. **Deafen** silences playback and detaches the microphone. **Push-to-talk** keeps the sender detached until you hold **V** or **Hold to talk**. Changing microphone input replaces the old capture. **Resume audio** provides a trusted gesture when browser playback policy blocks audio. The speaking indicator uses the received waveform after spatial gain.
 
-Lobby voice is the first acceptance milestone. The mixed-browser runner must demonstrate received synthetic audio or increasing media statistics for installed Chromium and Firefox HWC profiles before any acceptance claim.
+The desktop `ui/src/peerkit/voice.ts` supplied the deterministic offerer, audio transceiver, muted media element and per-peer gain/analyser design. The browser implementation uses the existing movement challenge and native membership reader, the shared `ui/src/game/world.ts` geometry and attenuation constants, and `sabotageVision` from `ui/src/browser/sabotage.ts`. The voice module implements disposal and trickle ICE lifecycle in the browser. Desktop PeerKit still uses its own data-channel transport.
 
-Changes to the shared relay are proposed on the draft PR for integration review. Phase policy will consume the existing game, map and sabotage state and the native death and vent interfaces as they become available.
+## Signalling
+
+The browser opens a separate connection to the existing same-origin `/gameplay-movement` URL using WebSocket subprotocol `imposter-voice-v1`. Caddy forwards this path to the same relay process as movement and chat. Existing movement/chat frames retain their original lane and bounds.
+
+1. The relay issues a fresh nonce. The exact-origin challenge commits to origin, installed DNA hash, native Lobby action, agent key and nonce. HWC signs the derived movement transcript.
+2. The relay verifies the signature, checks exact installed DNA and live gateway admission/registration, and reads authoritative native seat evidence. The voice lane also admits members of an ended Lobby for results conversation.
+3. The relay sends `{ready, lobby, session, iceServers, iceTransportPolicy, expiresAt?}`. `session` is a random 128-bit socket identifier. The `voice-peers` snapshot carries authenticated `{agent, session}` pairs for the exact DNA and Lobby and is updated on join and disconnect.
+4. A `voice-signal` addresses `lobby, to, session, attempt`, with one of three payloads: `offer` with `sdp` and an ICE restart flag, `answer` with `sdp`, or `ice` with a single candidate and its media index or mid. The relay stamps `from` from the authenticated sender. The receiver checks both sessions, the selected Lobby, the native roster and the current attempt. An older recipient session is dropped. The lexicographically lower agent key makes offers. ICE is queued until the applicable description is ready. A retry starts a fresh ICE generation on a stable connection, with peer recreation available if negotiation fails.
+
+The voice lane bounds frames to 12 KiB, SDP to 8,192 ASCII characters with a single audio media section, and candidates to 1,024 characters. Signalling has a 96-message burst and refills at 24 messages per second per socket. The relay checks current gateway admission for sender and recipient on dispatch and rechecks native membership every 10 seconds. It closes an honest client's connections on socket loss or roster removal. There is no added gateway RPC, coordinator function, H2HC remote call, or H2HC signal.
+
+## Phase rules and data sources
+
+| Phase | Policy |
+| --- | --- |
+| Lobby and results | Voice group for the verified members in that Lobby. |
+| Playing | Full volume inside 40% of the listener's hearing radius, fading to zero at the edge. The projected wall, closed-door and airlock geometry applies desktop muffling. Native lights cap vision-derived hearing per role. |
+| Meeting | Desktop group voice. Living players cannot hear ghosts. Ghosts can hear living players and other ghosts. |
+| Ghosts | Ghost senders detach their track for living recipients. Ghost-to-ghost speech is global during a round. |
+| Vents | Voice policy suppresses local and remote vented players. Vent state is currently covered by a fixture. Activation needs the shared map's `players[].inVent` projection. |
+| New Game | Only the exact new Lobby may discover or target its peers. The UI discards old RTC state and requires fresh voice and microphone consent. |
+
+Map positions use the same browser movement sample and occlusion geometry as the map. The Agent 4 handoff is `BrowserMapView.players[].position`, `players[].inVent`, and `occluded(from, to)`. The native death source is Agent 2's `get_browser_game_state(lobby).players[].dead`. That field is already consumed by the voice policy. The live kill and vent paths remain on feature branches and require combined acceptance after integration. Agent 3's native lights and door snapshots are already in the extended base. [Map mechanics](https://github.com/ConorTttttt/imposter-holochain/blob/feature/browser-map-mechanics/docs/browser-map-mechanics.md) · [Native death and ghosts](https://github.com/ConorTttttt/imposter-holochain/blob/feature/browser-kills-and-ghosts/docs/browser-kills-and-ghosts.md)
+
+## Privacy and revocation
+
+WebRTC encrypts media with DTLS-SRTP. The authentication service relays only signalling. TURN, when configured, forwards encrypted media. ICE may reveal network addressing information to connected peers or configured traversal services.
+
+Honest senders detach their tracks for disallowed life-state and vent combinations, missing positions, and distances outside the largest applicable hearing radius. The sender uses the maximum configured hearing range for living recipients because their individual roles are private. Exact role-derived range and wall attenuation are enforced at the receiving client. A modified receiver with an attached stream can ignore its gain rules. Positions and vent flags relayed by browser players are client-reported. This mesh does not provide authoritative gameplay confidentiality.
+
+Gateway revocation blocks admission and new signalling. The next admission check or native recheck closes the socket and honest peers tear down media when they observe the disconnection. Modified peers can retain an already negotiated direct media path independently of the signalling gateway. A prior Lobby can still support its results group if its admitted members deliberately reopen it. They cannot signal to members in a different selected Lobby.
+
+## Ubuntu deployment and NAT
+
+For an isolated Ubuntu candidate, follow the extended release instructions with a dedicated frontend origin, gateway identity and DB, authority directory, installed browser profiles and loopback ports. Build and verify the feature package at its exact Git revision. Run its bundled `backend/movement-relay.mjs` using the pinned Node version. Keep the existing Caddy WebSocket route and native authority signing grant. [Extended deployment guide](browser-extended-release.md)
+
+```sh
+node /srv/imposter-voice/backend/movement-relay.mjs \
+  https://voice.example.org 8093 33665 /var/lib/imposter-voice/sessions.sqlite
+```
+
+Direct ICE is the default. Set `IMPOSTER_VOICE_STUN` to a comma-separated list of operator-approved `stun:` or `stuns:` URLs to add server-reflexive candidates. Configure `IMPOSTER_VOICE_TURN` with `turn:` or `turns:` URLs and put `IMPOSTER_VOICE_TURN_SECRET` in a protected relay service environment file to enable optional TURN. Coturn should use `use-auth-secret`, a matching `static-auth-secret` and a configured `realm`. Expose its configured listener and UDP relay port range. Configure the external address when coturn sits behind NAT, and use a valid certificate for TURNS. Keep the shared secret outside the static site and release archives.
+
+The relay issues one-hour coturn HMAC credentials only after successful voice admission. A socket with TURN credentials reconnects ten minutes before expiry to obtain fresh credentials. Coturn allocations and issued credentials have independent lifetimes. For an isolated forced-TURN check, set `IMPOSTER_VOICE_ICE_POLICY=relay` on that relay. Public TURN infrastructure is optional for direct-media acceptance.
+
+## Evidence and performance
+
+The local TypeScript and relay policy suite covers recipient binding, stale session rejection, cross-lobby rejection, admission revocation, shared occlusion, sabotage vision and sender-side life-state and vent gates.
+
+The hosted voice suites use installed HWC profiles and a disposable native network. Chromium uses a generated test tone and Firefox uses its synthetic capture device. They check increasing RTP counts and received waveform, consent, mute, deafen, push-to-talk, restart of the relay process, refresh, Chromium and Firefox process restarts, revocation and reauthorization, a replacement guest, new-round isolation, and results voice. The report publishes numeric media telemetry and stage names. The first direct-only hosted attempt admitted the native three-player voice roster and timed out at the media check. The repeat uses a disposable loopback coturn instance. The three-player suite can prefer direct candidates and the four-player suite requires relay candidates. [First hosted attempt](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46279218280)
+
+A local transport check used two installed Chromium 156 profiles, signed fixture identities and coturn 4.6.1 with relay-only ICE. Each browser sent 43 RTP audio packets and received 42–43. Both decoded nonzero waveform samples, established a connection in 164–240 ms, and passed the deafen check. The credentials came from the admitted voice socket. This check used a native-membership test fixture.
+
+A full mesh uses `n − 1` connections per player and `n(n − 1)/2` total. Three seats create three pairs and four seats create six. Each active sender can upload a separate Opus stream per peer. The fixture measures establishment time, RTP payload bandwidth, peer count and recovery time. CPU overhead remains unmeasured.

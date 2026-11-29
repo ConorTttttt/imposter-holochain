@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { WALL_MUFFLE } from "../game/world.js";
+import { lineOfSight, WALL_MUFFLE, type Wall } from "../game/world.js";
 import { voiceLevels, type VoiceMapSample } from "./voice-policy.js";
 
 test("voice uses shared geometry, sabotage vision and phase-specific sender rules", () => {
   const crew = { agent: "crew", name: "Crew", dead: false };
   const ghost = { agent: "ghost", name: "Ghost", dead: true };
   const other = { agent: "other", name: "Other", dead: false };
-  const map: VoiceMapSample = { lobby: "round", lightsOut: false, walls: [],
-    positions: new Map([["crew", { x: 0, y: 0 }], ["other", { x: 100, y: 0 }]]) };
+  let walls: Wall[] = [];
+  const map: VoiceMapSample = { lobby: "round", lightsOut: false,
+    occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y, walls),
+    players: [{ agent: "crew", position: { x: 0, y: 0 }, inVent: false },
+      { agent: "other", position: { x: 100, y: 0 }, inVent: false }] };
   const measure = (phase: "lobby" | "playing" | "meeting" | "ended", self = crew, player = other) =>
     voiceLevels(phase, self, [player], 240, 330, 0, map).get(player.agent);
   const clear = measure("playing")!.receive;
   assert(clear > 0 && clear < 1);
-  map.walls = [{ ax: 50, bx: 50, ay: -10, by: 10 }];
+  walls = [{ ax: 50, bx: 50, ay: -10, by: 10 }];
   assert.equal(measure("playing")!.receive, clear * WALL_MUFFLE);
   map.lightsOut = true;
   assert.equal(measure("playing")!.receive, 0);

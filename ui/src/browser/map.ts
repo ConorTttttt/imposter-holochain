@@ -168,12 +168,13 @@ export function mountBrowserMap(onVoiceSample?: (sample: VoiceMapSample) => void
     movement?.tick(now, self, peers);
     if (onVoiceSample && now - lastVoiceSample >= 100) {
       lastVoiceSample = now;
-      const positions = new Map<string, Point>([[local.agent, self]]);
-      for (const agent of peers) {
-        const point = movement?.position(agent, now);
-        if (point) positions.set(agent, point);
-      }
-      onVoiceSample({ lobby: voiceLobby, positions, walls, lightsOut });
+      onVoiceSample({
+        lobby: voiceLobby, lightsOut,
+        players: players.map(({ agent }) => ({
+          agent, position: agent === identity ? self : movement?.position(agent, now) ?? null, inVent: false,
+        })),
+        occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y, walls),
+      });
     }
     const dots: CanvasView["dots"] = [];
     const rows = [];
