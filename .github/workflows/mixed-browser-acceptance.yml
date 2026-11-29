@@ -194,19 +194,19 @@ jobs:
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 >"$RUNNER_TEMP/geckodriver.local.log" 2>&1 &
-          driver=$!
-          trap 'kill "$driver" 2>/dev/null || true' EXIT
-          curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
           if [[ "$ACCEPTANCE_SUITE" == voice || "$ACCEPTANCE_SUITE" == voice-four ]]; then
             export PULSE_RUNTIME_PATH="$RUNNER_TEMP/imposter-voice-pulse"
             mkdir -m 700 "$PULSE_RUNTIME_PATH"
+            export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
             pulseaudio --start --exit-idle-time=-1 --log-target=file:"$RUNNER_TEMP/voice-pulse.local.log"
             pactl load-module module-null-sink sink_name=imposter_voice_fixture >/dev/null
             pactl set-default-sink imposter_voice_fixture
-            export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
-            trap 'kill "$driver" 2>/dev/null || true; pulseaudio --kill || true' EXIT
           fi
+          # GeckoDriver spawns Firefox. Start it after configuring the fixture's audio environment.
+          "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 >"$RUNNER_TEMP/geckodriver.local.log" 2>&1 &
+          driver=$!
+          trap 'kill "$driver" 2>/dev/null || true; if [[ -n "${PULSE_RUNTIME_PATH:-}" ]]; then pulseaudio --kill || true; fi' EXIT
+          curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
           gateway="$RUNNER_TEMP/candidate-gateway"
           python3 ci/alpha-operator/mixed-browser-run.py fixture --game game --hwc hwc --firefox firefox \
             --gateway "$gateway/h2hc-linker" --candidate-gateway-pins "$gateway/pins.json" --suite "$ACCEPTANCE_SUITE" \
