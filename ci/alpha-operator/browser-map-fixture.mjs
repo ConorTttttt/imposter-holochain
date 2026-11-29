@@ -46,6 +46,7 @@ const html = (await readFile(demo, "utf8")).split("const $ = id =>")[0] + `
     lights: null, comms: null, doors: [], crisis: null, expired_crisis: null,
     lights_ready_at_ms: 0, comms_ready_at_ms: 0, doors_ready_at_ms: 0, crisis_ready_at_ms: 0 };
   let role = 0;
+  let scans = 0;
   const labels = new Set();
   const minimap = [];
   const context = CanvasRenderingContext2D.prototype;
@@ -70,7 +71,7 @@ const html = (await readFile(demo, "utf8")).split("const $ = id =>")[0] + `
     map.update({ authenticated: true, state: {...state}, dna: 'dna', lobby: snapshot.lobby,
       sabotage: {snapshot: {...snapshot}}, identity: 'Local', sign: async () => new Uint8Array(64),
       role, hash: value => value, toBytes: Uint8Array.from.bind(Uint8Array),
-      submit: async () => {}, submitScan: async () => {},
+      submit: async () => {}, submitScan: async () => { scans++; },
     });
   }
   window.fixture = {
@@ -88,6 +89,7 @@ const html = (await readFile(demo, "utf8")).split("const $ = id =>")[0] + `
     },
     remote(position) { sockets.at(-1).receive(position); },
     view() { const view = map.snapshot(); return {...view, occluded: undefined}; },
+    scans: () => scans,
     frame() { return {labels: [...labels], minimap: minimap.slice()}; },
   };
   update();
@@ -183,6 +185,16 @@ try {
         ["Local · Deceased", "Remote · Deceased", "Friend · Disconnected"]);
       await page.locator("#map-station button").click();
       await ghostStep("x", 400);
+      await ghostStep("y", 890);
+      await page.locator("#use-console").click();
+      const scan = page.locator('[data-mg="scan"]');
+      assert.equal(await scan.textContent(), "Scanning…");
+      await page.clock.runFor(2300);
+      assert.equal(await scan.textContent(), "Confirm public scan");
+      await scan.evaluate(button => button.click());
+      assert.equal(await page.evaluate(() => fixture.scans()), 0);
+      await scan.click();
+      assert.equal(await page.evaluate(() => fixture.scans()), 1);
       await ghostStep("y", 1500);
       await page.locator("#open-cameras").click();
       assert.equal(await page.getByRole("dialog").getByRole("heading").textContent(), "Security cameras");
