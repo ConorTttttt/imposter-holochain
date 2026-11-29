@@ -63,6 +63,29 @@ export function tap(browser, id, kind = null) {
   }, {id, kind});
 }
 
+export async function observeLockdown(browser, label) {
+  await browser.evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const clearRect = proto.clearRect;
+    const stroke = proto.stroke;
+    const map = document.querySelector('#gameplay-map canvas');
+    proto.clearRect = function (...args) {
+      if (this.canvas === map) window.sabotageDoorDrawn = false;
+      return clearRect.apply(this, args);
+    };
+    proto.stroke = function (...args) {
+      if (this.canvas === map && this.strokeStyle === '#ff6b52' && this.lineWidth === 4) {
+        window.sabotageDoorDrawn = true;
+      }
+      return stroke.apply(this, args);
+    };
+  });
+  return () => browser.evaluate(name => {
+    const point = window.gameplayObservedPoints[name];
+    return point && {x: point[0], y: point[1] + 27.5, closed: window.sabotageDoorDrawn};
+  }, label);
+}
+
 export async function acceptBrowserSabotage({agents, browsers, step, until, reconnect}) {
   const [host] = browsers;
   const state = (index, lobby) => native(browsers[index], 'get_browser_game_state', raw(lobby));
@@ -144,29 +167,6 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     }), 10000);
     await browser.holdKey('e', duration);
   }
-  async function observeLockdown() {
-    await host.evaluate(() => {
-      const proto = CanvasRenderingContext2D.prototype;
-      const clearRect = proto.clearRect;
-      const stroke = proto.stroke;
-      const map = document.querySelector('#gameplay-map canvas');
-      proto.clearRect = function (...args) {
-        if (this.canvas === map) window.sabotageDoorDrawn = false;
-        return clearRect.apply(this, args);
-      };
-      proto.stroke = function (...args) {
-        if (this.canvas === map && this.strokeStyle === '#ff6b52' && this.lineWidth === 4) {
-          window.sabotageDoorDrawn = true;
-        }
-        return stroke.apply(this, args);
-      };
-    });
-    return () => host.evaluate(name => {
-      const point = window.gameplayObservedPoints[name];
-      return point && {x: point[0], y: point[1] + 27.5, closed: window.sabotageDoorDrawn};
-    }, names[0]);
-  }
-
   await step('SABOTAGE_INSTALLED_CHROMIUM_AND_FIREFOX', async () => {
     await Promise.all(browsers.map(browser => browser.navigate('/browser-demo.html')));
     await Promise.all(browsers.map(browser => until(() => browser.evaluate(() =>
@@ -254,7 +254,7 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
 
   await step('SABOTAGE_LOCKDOWN_COLLISION_AND_REOPEN', async () => {
     await walk(host, names[0], until, [[0, 1200], [1, 273]]);
-    const observeDoor = await observeLockdown();
+    const observeDoor = await observeLockdown(host, names[0]);
     await until(async () => (await observeDoor())?.closed === false);
     await uiRequest(round, 'Lock room', 0);
     await step('SABOTAGE_LOCKDOWN_NATIVE_AND_PAINTED', async () => {
