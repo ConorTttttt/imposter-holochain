@@ -13,6 +13,7 @@ export type MapParticipant = {
  * the movement relay, while the selected lobby, phase and deaths are native. */
 export type BrowserMapView = {
   lobby: string;
+  roleCommit: string | null;
   phase: "lobby" | "playing" | "meeting" | "ended";
   identity: string;
   players: readonly MapParticipant[];

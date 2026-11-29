@@ -115,6 +115,37 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     const snapshot = await state(crew, round.lobby);
     const seat = own(crew, snapshot).seat;
     const medbay = {round: round.scope, consent: true};
+    const impostor = browsers[round.impostor];
+    await step('MAINTENANCE_ROLE_AND_REMOTE_VISIBILITY', async () => {
+      const route = [[0, 1000], [1, 245]];
+      const options = {localOnly: true, timeout: 25000};
+      await Promise.all([
+        walk(impostor, names[round.impostor], until, route, options),
+        walk(scanner, names[crew], until, route, options),
+      ]);
+      const visibleToCrew = () => scanner.evaluate(name =>
+        Object.hasOwn(window.gameplayObservedPoints, name), names[round.impostor]);
+      await until(visibleToCrew);
+      assert.equal(await scanner.evaluate(() => document.getElementById('use-vent').hidden), true);
+      await until(() => tap(impostor, 'use-vent'));
+      await until(async () => !await visibleToCrew());
+      await until(() => impostor.evaluate(() => {
+        const link = document.querySelector('#vent-links [data-vent="1"]');
+        if (!link) return false;
+        link.click();
+        return true;
+      }));
+      await until(() => impostor.evaluate(() => {
+        const link = document.querySelector('#vent-links [data-vent="0"]');
+        if (!link) return false;
+        link.click();
+        return true;
+      }));
+      await until(() => tap(impostor, 'use-vent'));
+      await until(visibleToCrew);
+      await until(() => tap(impostor, 'use-vent'));
+      await until(async () => !await visibleToCrew());
+    });
     await step('MEDBAY_REJECTS_WRONG_ROLE_SCOPE_AND_CALLER_PROOF', async () => {
       await all(round, view => view.role_reveals.length === 0);
       await denied(scanner, 'request_browser_medbay', {...medbay, consent: false});
@@ -144,6 +175,24 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
       await scanner.navigate('/browser-demo.html');
       await until(() => scanner.evaluate(() => document.getElementById('seat-list').textContent.includes('Verified crew')));
       assert.deepEqual((await state(crew, round.lobby)).role_reveals, [[seat, 0]]);
+      await prepareMovement(scanner, names[crew]);
+    });
+    await step('NATIVE_MEETING_CLEARS_MAINTENANCE', async () => {
+      await walk(scanner, names[crew], until, [
+        [0, 1200], [1, 465], [0, 1240], [1, 885], [0, 1200],
+      ], {localOnly: true, timeout: 25000});
+      await until(() => tap(scanner, 'call-emergency'));
+      await all(round, view => view.phase === 'meeting');
+      await until(() => impostor.evaluate(() => document.getElementById('gameplay-map').hidden));
+      await Promise.all(round.members.map(index => until(() => tap(browsers[index], 'vote-skip'), 45000)));
+      await all(round, view => view.phase === 'playing' && view.active_meeting?.resolved);
+      await until(async () => await tap(impostor, 'meeting-back') ||
+        impostor.evaluate(() => !document.getElementById('gameplay-map').hidden));
+      await until(() => impostor.evaluate(() => {
+        const button = document.getElementById('use-vent');
+        return !button.hidden && button.textContent.startsWith('Enter') &&
+          document.querySelector('#vent-links').childElementCount === 0;
+      }));
     });
     return;
   }

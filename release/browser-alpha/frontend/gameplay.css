@@ -11,8 +11,8 @@ main { max-width: 940px; }
 #console-status { min-height: 1.5rem; margin: .5rem 0; }
 #console-tasks { margin: .5rem 0; }
 #console-tasks:empty { display: none; }
-#console-game, #sabotage-menu { width: min(440px, 92%); color: inherit; background: #152037; border: 1px solid #546e99; border-radius: 12px; }
-#console-game::backdrop, #sabotage-menu::backdrop { background: rgb(0 0 0 / 60%); }
+#console-game, #sabotage-menu, #map-station { width: min(440px, 92%); color: inherit; background: #152037; border: 1px solid #546e99; border-radius: 12px; }
+#console-game::backdrop, #sabotage-menu::backdrop, #map-station::backdrop { background: rgb(0 0 0 / 60%); }
 .mg-track { position: relative; height: 10px; margin: 14px 0 6px; background: #1c2431; border-radius: 5px; }
 .mg-target { position: absolute; top: -5px; width: 4px; height: 20px; margin-left: -2px; background: #d0a72c; border-radius: 2px; }
 .mg-gauge { height: 16px; margin: 10px 0; background: #1c2431; border-radius: 8px; overflow: hidden; }

@@ -1,3 +1,128 @@
+diff --git a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
+index 37407c9..e9eaac2 100644
+--- a/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
++++ b/dnas/game/zomes/coordinator/game/src/browser_lobbies.rs
+@@ -277,6 +277,40 @@ pub struct BrowserConsole {
+
+ #[hdk_extern]
+ pub fn complete_browser_console(input: BrowserConsole) -> ExternResult<Record> {
++    if input.task_id == MEDBAY_TASK_ID {
++        return Err(browser_error("the Medbay console requires a self-reveal"));
++    }
++    record_browser_console(input, None)
++}
++
++#[derive(Serialize, Deserialize, Debug)]
++#[serde(deny_unknown_fields)]
++pub struct BrowserMedbayScan {
++    pub round: BrowserSabotageRound,
++    pub seat: u16,
++    pub proof: RoleProof,
++}
++
++#[hdk_extern]
++pub fn scan_browser_medbay(input: BrowserMedbayScan) -> ExternResult<Record> {
++    record_browser_console(
++        BrowserConsole { lobby: input.round.lobby.clone(), task_id: MEDBAY_TASK_ID },
++        Some(input),
++    )
++}
++
++fn valid_medbay_opening(
++    scan: &BrowserMedbayScan,
++    commit: &ActionHash,
++    roster: &RoleCommit,
++    player: &AgentPubKey,
++) -> bool {
++    scan.round.lobby == roster.lobby && &scan.round.role_commit == commit
++        && roster.seats.get(usize::from(scan.seat)) == Some(player)
++        && verify_role_proof(&roster.merkle_root, scan.seat, ROLE_CREW, &scan.proof)
++}
++
++fn record_browser_console(input: BrowserConsole, scan: Option<BrowserMedbayScan>) -> ExternResult<Record> {
+     let action = input.lobby;
+     let records = records_for_browser_lobby(browser_root(action.clone())?)?;
+     if records.iter().any(|r| app_entry::<GameResult>(r).is_some() || app_entry::<RolesReveal>(r).is_some()) {
+@@ -299,11 +333,32 @@ pub fn complete_browser_console(input: BrowserConsole) -> ExternResult<Record> {
+     }
+     let task_list = list.action_address().clone();
+     let local = query(ChainQueryFilter::new().include_entries(true))?;
++    let browser_scan = if let Some(scan) = scan {
++        if !valid_medbay_opening(&scan, commit, &roster, &player) {
++            return Err(browser_error("invalid Medbay opening for the selected seat and round"));
++        }
++        let existing = local.iter().find(|record| {
++            app_entry::<RoleReveal>(record).is_some_and(|reveal| reveal.role_commit == *commit
++                && reveal.seat == scan.seat && reveal.role == ROLE_CREW && reveal.browser_ejection.is_none())
++        });
++        let reveal = if let Some(record) = existing {
++            record.action_address().clone()
++        } else {
++            create_entry(EntryTypes::RoleReveal(RoleReveal {
++                browser_ejection: None, role_commit: commit.clone(), seat: scan.seat,
++                role: ROLE_CREW, proof: scan.proof,
++            }))?
++        };
++        ensure_index(action.clone().into(), &reveal)?;
++        Some(reveal)
++    } else {
++        None
++    };
+     let completion = if let Some(record) = local.iter()
+-        .find(|r| app_entry::<TaskComplete>(r).is_some_and(|t| t.task_list == task_list && t.task_id == input.task_id)) {
++        .find(|r| app_entry::<TaskComplete>(r).is_some_and(|t| t.task_list == task_list && t.task_id == input.task_id && t.browser_scan == browser_scan)) {
+         record.action_address().clone()
+     } else {
+-        create_entry(EntryTypes::TaskComplete(TaskComplete { browser_commit: Some(commit.clone()), task_list, task_id: input.task_id }))?
++        create_entry(EntryTypes::TaskComplete(TaskComplete { browser_commit: Some(commit.clone()), browser_scan, task_list, task_id: input.task_id }))?
+     };
+     ensure_index(action.into(), &completion)?;
+     must_get_valid_record(completion)
+@@ -443,3 +498,44 @@ pub fn browser_resolve_meeting(input: BrowserBallot<ActionHash>) -> ExternResult
+     active_browser_meeting(input.lobby, &input.ballot, false)?;
+     resolve_meeting_in(input.ballot)
+ }
++
++#[cfg(test)]
++mod medbay_tests {
++    use super::*;
++
++    #[test]
++    fn medbay_only_opens_the_callers_crew_seat_for_the_exact_commit() {
++        let action = |byte| ActionHash::from_raw_32(vec![byte; 32]);
++        let crew = AgentPubKey::from_raw_32(vec![5; 32]);
++        let impostor = AgentPubKey::from_raw_32(vec![6; 32]);
++        let roles = [ROLE_CREW, ROLE_IMPOSTOR];
++        let salt = [7; 32];
++        let layers = build_layers(&roles, &salt);
++        let roster = RoleCommit {
++            lobby: action(1), merkle_root: commitment_root(&roles, &salt), player_count: 2, impostor_count: 1,
++            seats: vec![crew.clone(), impostor.clone()], joins: vec![action(2), action(3)],
++        };
++        let commit = action(4);
++        let mut scan = BrowserMedbayScan {
++            round: BrowserSabotageRound { lobby: roster.lobby.clone(), role_commit: commit.clone() },
++            seat: 0, proof: role_proof(&layers, &salt, 0),
++        };
++        assert!(valid_medbay_opening(&scan, &commit, &roster, &crew));
++        assert!(!valid_medbay_opening(&scan, &commit, &roster, &impostor));
++        scan.round.lobby = action(8);
++        assert!(!valid_medbay_opening(&scan, &commit, &roster, &crew));
++        scan.round.lobby = roster.lobby.clone();
++        scan.round.role_commit = action(9);
++        assert!(!valid_medbay_opening(&scan, &commit, &roster, &crew));
++        scan.round.role_commit = commit.clone();
++        let old_salt = [10; 32];
++        scan.proof = role_proof(&build_layers(&roles, &old_salt), &old_salt, 0);
++        assert!(!valid_medbay_opening(&scan, &commit, &roster, &crew));
++        scan.proof = role_proof(&layers, &salt, 0);
++        scan.proof.role_salt[0] ^= 1;
++        assert!(!valid_medbay_opening(&scan, &commit, &roster, &crew));
++        scan.seat = 1;
++        scan.proof = role_proof(&layers, &salt, 1);
++        assert!(!valid_medbay_opening(&scan, &commit, &roster, &impostor));
++    }
++}
 diff --git a/dnas/game/zomes/coordinator/game/src/lib.rs b/dnas/game/zomes/coordinator/game/src/lib.rs
 index 0682c4d..5722510 100644
 --- a/dnas/game/zomes/coordinator/game/src/lib.rs
@@ -44,7 +169,7 @@ index 60c4f61..3541dda 100644
 @@ -92,12 +92,16 @@ pub struct TaskList {
      pub tasks: Vec<Task>,
  }
- 
+
 +pub const MEDBAY_TASK_ID: u16 = 5;
 +
  /// A player finishes a task. Any player may author this; a faked completion by
