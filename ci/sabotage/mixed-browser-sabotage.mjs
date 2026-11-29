@@ -50,12 +50,17 @@ export function tap(browser, id, kind = null) {
     if (!button || button.hidden || button.disabled) return false;
     if (kind) {
       delete window.sabotageFixtureAction;
+      if (window.sabotageFixtureListener) {
+        window.removeEventListener('imposter:action', window.sabotageFixtureListener);
+      }
       const receive = event => {
         if (event.detail.kind !== kind) return;
         window.removeEventListener('imposter:action', receive);
+        delete window.sabotageFixtureListener;
         window.sabotageFixtureAction = Object.values(kind === 'start' ? event.detail.record.role_commit :
           event.detail.record.signed_action.hashed.hash);
       };
+      window.sabotageFixtureListener = receive;
       window.addEventListener('imposter:action', receive);
     }
     button.click();
@@ -94,24 +99,56 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     return states.every(check) && states;
   }, timeout);
   const event = async (browser, id, kind) => {
-    await until(() => tap(browser, id, kind));
-    return hash(await until(() => browser.evaluate(() => window.sabotageFixtureAction)));
+    await browser.evaluate(() => { delete window.sabotageFixtureAction; });
+    let attempted = false;
+    const result = await until(async () => {
+      if (attempted) {
+        const response = await browser.evaluate(() => {
+          const notice = document.getElementById('notice');
+          return {record: window.sabotageFixtureAction, error: notice.dataset.error === 'true' ? notice.textContent : null};
+        });
+        if (response.record) return response;
+        if (!response.error) return false;
+        // Reading by Lobby action does not prove that the independent code
+        // index or all its targets are visible to this guest's authority yet.
+        // A rejected join can retry the same code and reuses its native seat.
+        if (kind !== 'join' || !/Lobby not found yet|indexed action is not native Valid/.test(response.error)) {
+          return response;
+        }
+      }
+      attempted = await tap(browser, id, kind) || attempted;
+      return false;
+    });
+    assert.equal(result.error, null, `The browser rejected ${kind}`);
+    const action = hash(result.record);
+    assert.match(action, /^uhCkk[A-Za-z0-9_-]{48}$/);
+    return action;
   };
 
-  async function startRound(previous, checkpoint = (_name, check) => check()) {
+  async function startRound(previous, prefix) {
+    const checkpoint = (name, check) => step(`SABOTAGE_${prefix}_${name}`, check);
     const selected = async (index, lobby) => {
       const current = await native(browsers[index], 'get_selected_browser_lobby', null);
       return current != null && hash(current) === lobby;
     };
-    const {lobby, code} = await checkpoint('SABOTAGE_FRESH_LOBBY_SELECTED', async () => {
+    function seated(snapshot, count) {
+      return snapshot.phase === 'lobby' && snapshot.player_count === participants.length &&
+        snapshot.players.length === count && participants.slice(0, count).every(index =>
+          snapshot.players.some(player => hash(player.key) === agents[index]));
+    }
+    const {lobby, code} = await checkpoint('LOBBY_SELECTED', async () => {
       const lobby = await event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create');
       await until(() => selected(0, lobby));
-      return {lobby, code: await until(async () => (await state(0, lobby)).code)};
+      const code = await until(async () => {
+        const snapshot = await state(0, lobby);
+        return seated(snapshot, 1) && snapshot.code;
+      });
+      return {lobby, code};
     });
-    await checkpoint('SABOTAGE_FRESH_LOBBY_SEATS', async () => {
-      for (const [offset, index] of participants.slice(1).entries()) {
+    for (const [offset, index] of participants.slice(1).entries()) {
+      await checkpoint(index === 3 ? 'FIREFOX_JOIN' : 'CHROMIUM_JOIN', async () => {
         const browser = browsers[index];
-        await until(async () => (await state(index, lobby)).players.length === offset + 1);
+        await until(async () => seated(await state(index, lobby), offset + 1));
         await browser.evaluate(code => {
           const input = document.getElementById('room-code');
           input.value = code;
@@ -119,16 +156,16 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
         }, code);
         await event(browser, 'join-lobby', 'join');
         await until(() => selected(index, lobby));
-      }
-      await every(lobby, snapshot => snapshot.players.length === participants.length);
-    });
-    const commit = await checkpoint('SABOTAGE_FRESH_ROUND_NATIVE_COMMIT', async () => {
+      });
+    }
+    await checkpoint('LOBBY_SEATS', () => every(lobby, snapshot => seated(snapshot, participants.length)));
+    const commit = await checkpoint('ROUND_NATIVE_COMMIT', async () => {
       const commit = await event(host, 'start-round', 'start');
       await every(lobby, snapshot => snapshot.phase === 'playing' && !snapshot.result && snapshot.tasks.length &&
         hash(snapshot.browser_sabotage.lobby) === lobby && hash(snapshot.browser_sabotage.role_commit) === commit);
       return commit;
     });
-    const roles = await checkpoint('SABOTAGE_FRESH_ROUND_PRIVATE_ROLES', async () => {
+    const roles = await checkpoint('ROUND_PRIVATE_ROLES', async () => {
       const verified = await Promise.all(participants.map(index => until(async () => {
         const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
         return role === 0 || role === 1 ? {index, role} : null;
@@ -176,12 +213,14 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
   const round = await step('SABOTAGE_GUEST_IMPOSTOR_ROLE_VERIFIED', async () => {
     let previous;
     for (let attempt = 0; attempt < 8; attempt++) {
-      const current = await startRound(previous);
+      const current = await startRound(previous, attempt === 0 ? 'INITIAL' : `REDEAL_${attempt}`);
       if (current.impostor !== 0) return current;
       // Role assignment is genuine. End any host-impostor warm-up using ordinary tasks.
-      await Promise.all(current.crew.map(index => native(browsers[index], 'complete_browser_console',
-        {lobby: current.scope.lobby, task_id: 0})));
-      await every(current.lobby, snapshot => snapshot.result?.outcome === 'crew_win');
+      await step('SABOTAGE_HOST_IMPOSTOR_WARMUP_COMPLETED', async () => {
+        await Promise.all(current.crew.map(index => native(browsers[index], 'complete_browser_console',
+          {lobby: current.scope.lobby, task_id: 0})));
+        await every(current.lobby, snapshot => snapshot.result?.outcome === 'crew_win');
+      });
       previous = current;
     }
     throw Error('Fixture never dealt an impostor role to a guest');
@@ -342,7 +381,7 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     return {start, result: results[0].result};
   });
   const fresh = await step('SABOTAGE_FRESH_ROUND_ISOLATION_AND_RESULT_HISTORY', async () => {
-    const next = await startRound(round, step);
+    const next = await startRound(round, 'FRESH');
     await step('SABOTAGE_FRESH_ROUND_EMPTY_PROJECTION', async () => {
       assert.notEqual(next.lobby, round.lobby);
       assert.notEqual(next.commit, round.commit);
