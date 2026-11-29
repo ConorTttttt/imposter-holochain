@@ -1,6 +1,6 @@
-# Browser gameplay gateway candidate
+# Hardened browser gameplay gateway release dependency
 
-The candidate is a separate H2HC executable for authenticated browser gameplay fixtures. Its protocol preserves encrypted role requests and deliveries and adds two explicit guest-to-host envelope types. Sabotage has an installed-HWC and native execution path. The kill route carries Agent 2's bounded wire format and requires that feature's installed HWC and native executor before admission. The frozen operator release continues to use the role-only gateway in `release/browser-alpha/pins.json`.
+The candidate is a separate H2HC executable for authenticated browser gameplay fixtures. Its protocol preserves encrypted role requests and deliveries and adds two explicit guest-to-host envelope types. The complete release uses the installed HWC and native executors for both gameplay operations. The frozen operator release uses the role-only gateway in `release/browser-alpha/pins.json` as the rollback dependency.
 
 ## Source and build identity
 
@@ -48,10 +48,33 @@ Bind the gateway privately and expose its WebSocket through the candidate HTTPS 
 | Principal | Capabilities |
 | --- | --- |
 | Exact hApp host | `dht_read`, `dht_write`, `k2`, `game_role_deliver` |
-| Guest in a sabotage fixture | `dht_read`, `dht_write`, `k2`, `game_role_request`, `game_sabotage_request` |
-| Guest in a kill-enabled fixture | Grant `game_kill_request` independently when the receiving HWC and native DNA support it |
+| Guest in the complete candidate | `dht_read`, `dht_write`, `k2`, `game_role_request`, `game_sabotage_request`, `game_kill_request` |
 
 Both gameplay routes require the recipient's `game_role_deliver` capability, with a current socket registration for the same DNA. This is admission for transport. The host and its authority come from the selected native Lobby and RoleCommit. Keep the baseline database separate because the baseline binary does not understand the new capability values. The same envelope version retains role operation bytes 1 and 2. The baseline gateway can continue serving compatible role clients. Guest sabotage requires the new gateway and matching HWC and native code. [Gameplay contract and wire spec](browser-sabotage-contract.md)
+
+## Retained operator materials
+
+The original ZIP remains artifact `15302990375`. Its executable and source archive are byte-identical to those in artifact `15311312957`, which the complete integration workflow consumes. The two ZIPs have different archive digests and record different build commits. The original ZIP and its extracted executable, source archive and build inventory were retained with the reviewed patch, extracted `Cargo.lock`, packaging pins and an aggregate checksum file. The applied patch staged against the authoritative commit produced tree `1d51b4dcecbcbf580d1c220f1b383fa3479c41d5`. A recursive comparison matched the extracted archive to that checkout. [Original build artifact](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46242311940/artifacts/15302990375) · [Combined build artifact](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46264168762/artifacts/15311312957)
+
+This branch's `release/browser-alpha/gameplay-gateway-pins.json` uses the release packager's candidate schema. The complete integration records the same values in `release/browser-alpha/complete-gateway.json`. With the original artifact extracted, verify it before invoking the packager. Use the complete integration revision for the native and extension build.
+
+```bash
+bash ci/sabotage/verify-accepted-gameplay-gateway.sh "$GATEWAY_ARTIFACT"
+(cd "$GATEWAY_ARTIFACT" && sha256sum --check SHA256SUMS)
+```
+
+The build inventory records the runner image, compiler, linker, package versions and build paths. The retained upstream-compatible patch uses the upstream lockfile. To propose it upstream, an authorized maintainer can clone the upstream repository, check out the reviewed commit, and materialize and test the patch in a disposable checkout. The following uses the release build to apply the patch and verify the tree before creating a commit in the checkout.
+
+```bash
+RUSTUP_TOOLCHAIN=1.96.1 bash ci/sabotage/build-gameplay-gateway.sh "$UPSTREAM_CHECKOUT" "$BUILD_OUTPUT"
+git -C "$UPSTREAM_CHECKOUT" switch -c imposter/restricted-gameplay-relay
+git -C "$UPSTREAM_CHECKOUT" diff --cached --check
+git -C "$UPSTREAM_CHECKOUT" commit -m 'Add restricted authenticated gameplay relay'
+git -C "$UPSTREAM_CHECKOUT" remote add fork "git@github.com:$FORK_OWNER/h2hc-linker.git"
+git -C "$UPSTREAM_CHECKOUT" push -u fork imposter/restricted-gameplay-relay
+```
+
+Open an upstream PR from that fork branch against the maintained upstream branch. Include the test results, reviewed tree and revocation boundary. GitHub reports read access for `Holo-Host/h2hc-linker`, and the authenticated account has no listed fork. The private release can consume the reviewed artifact while an upstream proposal is pending.
 
 ## Verification and migration
 
@@ -67,6 +90,10 @@ Both gameplay routes require the recipient's `game_role_deliver` capability, wit
 
 The green combined revision is on `validation/browser-gameplay-gateway`, based on Agent 1's integrated revision and carrying Agent 2's native death and host-serialized report code. The unified, sabotage, four-player and kill jobs use the same candidate executable. For a subsequent release revision, run the same matrix against that exact revision and retain its gateway checksum and fixture reports. PR #14 remains a draft for review. [Sabotage PR #14](https://github.com/ConorTttttt/imposter-holochain/pull/14) · [Kills PR #15](https://github.com/ConorTttttt/imposter-holochain/pull/15) · [Integration PR #16](https://github.com/ConorTttttt/imposter-holochain/pull/16)
 
-For a proposed operator migration, archive the verified candidate artifact, record the executable checksum and exact game, hApp, extension and gateway identities, and package them under a new candidate manifest. Provision a separate private origin, ports, identity, SQLite database, native authority state and browser profiles as described in the extended operator runbook. Admit only the named test accounts. Gate promotion on the same-revision combined acceptance and review. Keep existing operator manifests and artifact `14428255589` available. [Extended operator runbook](https://github.com/ConorTttttt/imposter-holochain/blob/integration/browser-extended-gameplay/docs/browser-extended-release.md)
+## Complete candidate admission and rollback
 
-To roll back, route players back to the frozen baseline frontend, gateway, browser profiles and installed hApp. Stop the candidate services and disable their isolated proxy stanzas. Keep the candidate state and manifest for diagnosis. A candidate round belongs to its original native DNA and role commitment, so the baseline starts or resumes its own rounds.
+Use the complete release runbook to build the hApp against the candidate host profile's public key, record the release manifest SHA-256 independently, and verify the exact native DNA, hApp, both extensions and gateway. Set up a separate candidate HTTPS origin, loopback gateway port, movement and voice relay port, native authority state and browser profiles. Point `gateway_identity_file` and `gateway_session_db` at new owner-only paths. Use a separate admin secret and keep `/admin/agents` on loopback. Candidate services and the frozen operator gateway run independently. Retain role-only gateway artifact `14428255589` and the frozen baseline manifest. [Complete Ubuntu runbook](https://github.com/ConorTttttt/imposter-holochain/blob/integration/browser-complete-gameplay/docs/browser-complete-release.md)
+
+With the complete release manifest and its recorded checksum in the deployment command, use `deploy.py admit --role host --agent "$HOST_KEY"` and `deploy.py admit --role guest --agent "$GUEST_KEY"`. The complete candidate grants each named guest both `game_sabotage_request` and `game_kill_request`. The host uses `game_role_deliver` and the host-bound native executor. Have each admitted browser authenticate and register the exact installed DNA after admission. Confirm the installed host and two guest browsers observe a shared native round. Record external operator acceptance separately.
+
+For rollback, direct testers back to the role-only frontend, its original HWC profiles and its host-bound hApp. Stop the candidate services and disable only the candidate proxy stanzas. Preserve candidate manifests, release files and private state for diagnosis. Do not load the complete candidate's SQLite state or native round into the role-only service.

@@ -49,12 +49,17 @@ function tap(browser, id, kind = null) {
     if (!button || button.hidden || button.disabled) return false;
     if (kind) {
       delete window.sabotageFixtureAction;
+      if (window.sabotageFixtureListener) {
+        window.removeEventListener('imposter:action', window.sabotageFixtureListener);
+      }
       const receive = event => {
         if (event.detail.kind !== kind) return;
         window.removeEventListener('imposter:action', receive);
+        delete window.sabotageFixtureListener;
         window.sabotageFixtureAction = Object.values(kind === 'start' ? event.detail.record.role_commit :
           event.detail.record.signed_action.hashed.hash);
       };
+      window.sabotageFixtureListener = receive;
       window.addEventListener('imposter:action', receive);
     }
     button.click();
@@ -71,19 +76,36 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
   }, timeout);
   const event = async (browser, id, kind) => {
     await browser.evaluate(() => { delete window.sabotageFixtureAction; });
-    let nextClick = 0;
-    return hash(await until(async () => {
-      const result = await browser.evaluate(() => window.sabotageFixtureAction);
-      if (result) return result;
-      if (Date.now() >= nextClick && await tap(browser, id, kind)) nextClick = Date.now() + 4000;
-      return null;
-    }, 90000));
+    let attempted = false;
+    const result = await until(async () => {
+      if (attempted) {
+        const response = await browser.evaluate(() => {
+          const notice = document.getElementById('notice');
+          return {record: window.sabotageFixtureAction, error: notice.dataset.error === 'true' ? notice.textContent : null};
+        });
+        if (response.record) return response;
+        if (!response.error) return false;
+        // Reading by Lobby action does not prove that the independent code
+        // index or all its targets are visible to this guest's authority yet.
+        // A rejected join can retry the same code and reuses its native seat.
+        if (kind !== 'join' || !/Lobby not found yet|indexed action is not native Valid/.test(response.error)) {
+          return response;
+        }
+      }
+      attempted = await tap(browser, id, kind) || attempted;
+      return false;
+    });
+    assert.equal(result.error, null, `The browser rejected ${kind}`);
+    const action = hash(result.record);
+    assert.match(action, /^uhCkk[A-Za-z0-9_-]{48}$/);
+    return action;
   };
 
   async function startRound(previous, label) {
-    const lobby = await step(label + '_HOST_LOBBY', () =>
-      event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create'));
-    const code = await until(async () => (await state(0, lobby)).code);
+    const {lobby, code} = await step(label + '_HOST_LOBBY', async () => {
+      const lobby = await event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create');
+      return {lobby, code: await until(async () => (await state(0, lobby)).code)};
+    });
     await step(label + '_GUEST_JOINS', async () => {
       for (const [offset, index] of participants.slice(1).entries()) {
         const browser = browsers[index];
