@@ -61,20 +61,26 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
   }
 
   async function approach(round, index, target) {
+    const browser = browsers[index];
     const view = await state(index, round.lobby);
     const [x, y] = spawn[own(target, view).seat];
-    // Stop just short of the other player, using the real keyboard and map.
-    await walk(browsers[index], names[index], until, [[0,x],[1,y+16]]);
+    await until(() => browser.evaluate(name => {
+      const map = document.getElementById('gameplay-map');
+      return !map.hidden && window.gameplayObservedPoints?.[name] != null;
+    }, names[index]), 45000);
+    // Keep each correction on the actual canvas, even if a refresh toggled focus.
+    await walk(browser, names[index], until, [[0,x],[1,y+16]], {localOnly:true, timeout:30000});
   }
 
-  async function kill(round, victim) {
-    await approach(round, round.impostor, victim);
-    await until(() => browsers[round.impostor].evaluate(name => {
+  function killReady(round, victim) {
+    return until(() => browsers[round.impostor].evaluate(name => {
       const button = document.getElementById('kill-player');
       return !button.hidden && !button.disabled && button.textContent.includes(name);
-    }, names[victim]));
-    assert.ok(await tap(browsers[round.impostor], 'kill-player'));
-    return all(round, view => own(victim, view)?.dead, 45000);
+    }, names[victim]), 45000);
+  }
+
+  async function pressKill(round) {
+    await until(() => tap(browsers[round.impostor], 'kill-player'), 45000);
   }
 
   await step('KILLS_GENUINE_CHROMIUM_AND_FIREFOX_PROFILES', async () => {
@@ -94,11 +100,16 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     await denied(host, 'start_local_browser_kill', payload);
     await denied(browsers[three.impostor], 'request_browser_kill',
       {...payload, round: {...three.scope, role_commit: three.scope.lobby}});
-    await reconnect(three.impostor, 'KILL_IMPOSTOR', () => denied(browsers[three.impostor], 'request_browser_kill', payload));
   });
-  await step('THREE_PLAYERS_GUEST_UI_KILL_NATIVE_PARITY', async () => {
-    const victim = three.crew.find(index => index !== 0);
-    await kill(three, victim);
+  const initialVictim = three.crew.find(index => index !== 0);
+  await step('THREE_PLAYERS_GUEST_APPROACHES_CREWMATE', () => approach(three, three.impostor, initialVictim));
+  await step('THREE_PLAYERS_GUEST_UI_TARGET_AND_SUBMISSION', async () => {
+    await killReady(three, initialVictim);
+    await pressKill(three);
+  });
+  await step('THREE_PLAYERS_ALL_SEE_NATIVE_DEATH', () =>
+    all(three, view => own(initialVictim, view)?.dead, 45000));
+  await step('THREE_PLAYERS_NATIVE_PARITY', async () => {
     const views = await all(three, view => view.phase === 'ended' &&
       view.result?.outcome === 'impostors_win' && view.result.impostors_alive === 1 && view.result.crew_alive === 1);
     for (const view of views) assert.deepEqual(view.result, views[0].result);
@@ -118,17 +129,22 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
   });
 
   const victim = four.crew.find(index => index !== 0);
+  await step('ACTIVE_KILL_SESSION_REVOKED', async () => {
+    const view = await state(four.impostor, four.lobby);
+    const action = {victim_seat: own(victim, view).seat, x: 1200, y: 200};
+    await reconnect(four.impostor, 'KILL_IMPOSTOR', () =>
+      denied(browsers[four.impostor], 'request_browser_kill', {round: four.scope, action}));
+    await until(async () => await native(browsers[four.impostor], 'get_browser_lobby_role', raw(four.lobby)) === 1);
+  });
   const body = await step('FOUR_PLAYERS_LIGHTS_DOORS_AND_GUEST_KILL', async () => {
     await approach(four, four.impostor, victim);
+    await killReady(four, victim);
     await request(four, {kind:'lights'});
     await all(four, view => Boolean(view.browser_sabotage.lights));
     await request(four, {kind:'doors', room:0});
     await all(four, view => view.browser_sabotage.doors.some(door => door.room === 0), 8000);
-    const ready = await until(() => browsers[four.impostor].evaluate(name => {
-      const button = document.getElementById('kill-player');
-      return !button.disabled && button.textContent.includes(name);
-    }, names[victim]));
-    assert.ok(ready && await tap(browsers[four.impostor], 'kill-player'));
+    await killReady(four, victim);
+    await pressKill(four);
     const [view] = await all(four, item => own(victim, item)?.dead);
     assert.equal(view.phase, 'playing');
     assert.equal(view.bodies.length, 1);
@@ -138,7 +154,7 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
 
   await step('GHOST_TRAVERSES_WALL_AND_CAN_COMPLETE_CREW_TASK', async () => {
     const browser = browsers[victim];
-    await walk(browser, names[victim], until, [[1,45]]);
+    await walk(browser, names[victim], until, [[1,45]], {localOnly:true, timeout:30000});
     await complete(four, victim);
     await all(four, view => view.tasks_done === 1);
     await denied(browser, 'press_browser_emergency', four.scope.lobby);
