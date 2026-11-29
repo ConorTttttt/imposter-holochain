@@ -71,31 +71,49 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     return states.every(check) && states;
   }, timeout);
   const event = async (browser, id, kind) => {
-    await until(() => tap(browser, id, kind));
-    return hash(await until(() => browser.evaluate(() => window.sabotageFixtureAction)));
+    await browser.evaluate(() => { delete window.sabotageFixtureAction; });
+    let nextClick = 0;
+    return hash(await until(async () => {
+      const result = await browser.evaluate(() => window.sabotageFixtureAction);
+      if (result) return result;
+      if (Date.now() >= nextClick && await tap(browser, id, kind)) nextClick = Date.now() + 4000;
+      return null;
+    }, 90000));
   };
 
-  async function startRound(previous) {
-    const lobby = await event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create');
+  async function startRound(previous, label) {
+    const lobby = await step(label + '_HOST_LOBBY', () =>
+      event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create'));
     const code = await until(async () => (await state(0, lobby)).code);
-    for (const [offset, index] of participants.slice(1).entries()) {
-      const browser = browsers[index];
-      await until(async () => (await state(index, lobby)).players.length === offset + 1);
-      await browser.evaluate(code => {
-        const input = document.getElementById('room-code');
-        input.value = code;
-        input.dispatchEvent(new Event('input', {bubbles: true}));
-      }, code);
-      await event(browser, 'join-lobby', 'join');
-    }
-    await every(lobby, snapshot => snapshot.players.length === participants.length);
-    const commit = await event(host, 'start-round', 'start');
-    await every(lobby, snapshot => snapshot.phase === 'playing' && !snapshot.result &&
-      hash(snapshot.browser_sabotage.lobby) === lobby && hash(snapshot.browser_sabotage.role_commit) === commit);
-    const roles = await Promise.all(participants.map(index => until(async () => {
-      const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
-      return role === 0 || role === 1 ? {index, role} : null;
-    })));
+    await step(label + '_GUEST_JOINS', async () => {
+      for (const [offset, index] of participants.slice(1).entries()) {
+        const browser = browsers[index];
+        await until(async () => (await state(index, lobby)).players.length >= offset + 1);
+        await browser.evaluate(code => {
+          const input = document.getElementById('room-code');
+          input.value = code;
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        }, code);
+        await event(browser, 'join-lobby', 'join');
+      }
+      await every(lobby, snapshot => snapshot.players.length === participants.length);
+    });
+    await step(label + '_SELECTED_LOBBY', async () => {
+      await Promise.all(participants.map(index => until(async () => {
+        const selected = await native(browsers[index], 'get_selected_browser_lobby');
+        return selected && hash(selected) === lobby && await browsers[index].evaluate(
+          code => document.getElementById('active-code').textContent === code, code);
+      })));
+    });
+    const commit = await step(label + '_ROLE_COMMIT', () => event(host, 'start-round', 'start'));
+    const roles = await step(label + '_VERIFIED_ROLES', async () => {
+      await every(lobby, snapshot => snapshot.phase === 'playing' && !snapshot.result &&
+        hash(snapshot.browser_sabotage.lobby) === lobby && hash(snapshot.browser_sabotage.role_commit) === commit);
+      return Promise.all(participants.map(index => until(async () => {
+        const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
+        return role === 0 || role === 1 ? {index, role} : null;
+      })));
+    });
     assert.equal(roles.filter(row => row.role === 1).length, 1);
     return {lobby, commit, impostor: roles.find(row => row.role === 1).index,
       crew: roles.filter(row => row.role === 0).map(row => row.index),
@@ -128,10 +146,6 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     }), 10000);
     await browser.holdKey('e', duration);
   }
-  function doorPoint(browser, name) {
-    return browser.evaluate(name => (window.gameplayObservedPoints[name]?.[1] ?? -1000) + 27.5, name);
-  }
-
   await step('SABOTAGE_INSTALLED_CHROMIUM_AND_FIREFOX', async () => {
     await Promise.all(browsers.map(browser => browser.navigate('/browser-demo.html')));
     await Promise.all(browsers.map(browser => until(() => browser.evaluate(() =>
@@ -141,7 +155,7 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
   const round = await step('SABOTAGE_GUEST_IMPOSTOR_ROLE_VERIFIED', async () => {
     let previous;
     for (let attempt = 0; attempt < 8; attempt++) {
-      const current = await startRound(previous);
+      const current = await startRound(previous, 'SABOTAGE_INITIAL_DEAL_' + (attempt + 1));
       if (current.impostor !== 0) return current;
       // Role assignment is genuine. End any host-impostor warm-up using ordinary tasks.
       await Promise.all(current.crew.map(index => native(browsers[index], 'complete_browser_console',
@@ -217,15 +231,54 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     for (const index of participants) await until(() => browsers[index].evaluate(() => !document.getElementById('task-progress').hidden), 15000);
   });
 
-  await step('SABOTAGE_LOCKDOWN_COLLISION_AND_REOPEN', async () => {
+  const doorFrame = () => host.evaluate(name => {
+    const point = window.gameplayObservedPoints?.[name];
+    if (!point || document.getElementById('gameplay-map').hidden) return null;
+    return {closed: window.sabotageDoorDrawn, y: point[1] + 27.5};
+  }, names[0]);
+  await step('SABOTAGE_LOCKDOWN_POSITION_AND_REQUEST', async () => {
     await walk(host, names[0], until, [[0, 1200], [1, 273]]);
+    await host.evaluate(() => {
+      const proto = CanvasRenderingContext2D.prototype;
+      const {clearRect, stroke} = proto;
+      proto.clearRect = function (...args) {
+        if (this.canvas.closest('#gameplay-map')) window.sabotageDoorDrawn = false;
+        return clearRect.apply(this, args);
+      };
+      proto.stroke = function (...args) {
+        if (this.canvas.closest('#gameplay-map') && this.strokeStyle === '#ff6b52' && this.lineWidth === 4) {
+          window.sabotageDoorDrawn = true;
+        }
+        return stroke.apply(this, args);
+      };
+      document.querySelector('#gameplay-map canvas').focus();
+    });
     await uiRequest(round, 'Lock room', 0);
-    await every(round.lobby, view => view.browser_sabotage.doors.some(door => door.room === 0), 8000);
+  });
+  const door = await step('SABOTAGE_LOCKDOWN_HOST_NATIVE_START', () => until(async () => {
+    const {browser_sabotage: snapshot} = await state(0, round.lobby);
+    const active = snapshot?.doors.find(item => item.room === 0);
+    if (!active || hash(snapshot.role_commit) !== round.commit) return null;
+    console.log('SABOTAGE_LOCKDOWN_HOST_NATIVE_REMAINING_MS=' + (active.until_ms - snapshot.sampled_at_ms));
+    return {deadline: active.until_ms, readyAt: snapshot.doors_ready_at_ms};
+  }, 12000));
+  await step('SABOTAGE_LOCKDOWN_RENDER_AND_COLLISION', async () => {
+    const before = await until(async () => {
+      const frame = await doorFrame();
+      return frame?.closed && frame;
+    }, 8000);
+    await host.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
     await host.holdKey('s', 450);
-    assert.ok(await doorPoint(host, names[0]) < 300);
-    await every(round.lobby, view => !view.browser_sabotage.doors.length, 15000);
-    await host.holdKey('s', 450);
-    assert.ok(await doorPoint(host, names[0]) > 312);
+    const after = await doorFrame();
+    assert.ok(after?.closed && after.y > before.y + 2 && after.y < 300);
+  });
+  await step('SABOTAGE_LOCKDOWN_NATIVE_EXPIRY', () => every(round.lobby, ({browser_sabotage: snapshot}) =>
+    !snapshot.doors.length && snapshot.sampled_at_ms >= door.deadline &&
+    snapshot.doors_ready_at_ms === door.readyAt, 30000));
+  await step('SABOTAGE_LOCKDOWN_COLLISION_AND_REOPEN', async () => {
+    await until(async () => (await doorFrame())?.closed === false, 10000);
+    await walk(host, names[0], until, [[1, 345]]);
+    assert.ok((await doorFrame()).y > 312);
   });
 
   async function activeCrisis(kind) {
@@ -289,10 +342,11 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     const results = await every(round.lobby, item => item.phase === 'ended' &&
       item.result?.outcome === 'impostors_win' && item.result.meltdown === 'life_support', 75000);
     await denied(browsers[round.impostor], 'request_browser_sabotage', {round: round.scope, action: {kind: 'lights'}});
-    return {start, result: results[0].result};
+    return {start, results: results.map(view => view.result)};
   });
-  const fresh = await step('SABOTAGE_FRESH_ROUND_ISOLATION_AND_RESULT_HISTORY', async () => {
-    const next = await startRound(round);
+  const fresh = await startRound(round, 'SABOTAGE_FRESH_ROUND');
+  await step('SABOTAGE_FRESH_ROUND_RESET_AND_STALE_REQUEST_DENIAL', async () => {
+    const next = fresh;
     assert.notEqual(next.lobby, round.lobby);
     assert.notEqual(next.commit, round.commit);
     await every(next.lobby, ({browser_sabotage: s}) => s.lights == null && s.comms == null &&
@@ -300,9 +354,15 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
       s.doors_ready_at_ms === 0 && s.lights_ready_at_ms === 0 && s.comms_ready_at_ms === 0);
     await denied(host, 'repair_browser_sabotage', {round: next.scope, start: expired.start, panel: 0});
     await denied(browsers[next.impostor], 'request_browser_sabotage', {round: round.scope, action: {kind: 'lights'}});
-    assert.deepEqual((await state(0, round.lobby)).result, expired.result);
-    for (const index of participants) assert.ok(agents[index]);
-    return next;
+  });
+  await step('SABOTAGE_FRESH_ROUND_ISOLATION_AND_RESULT_HISTORY', async () => {
+    await Promise.all(participants.map((index, position) => until(async () => {
+      assert.ok(agents[index]);
+      const previous = await state(index, round.lobby);
+      assert.equal(previous.phase, 'ended');
+      assert.deepEqual(previous.result, expired.results[position]);
+      return true;
+    }, 30000)));
   });
   await step('SABOTAGE_REVOKED_IMPOSTOR_SESSION_DENIED', async () => {
     const input = {round: fresh.scope, action: {kind: 'lights'}};
