@@ -17,8 +17,9 @@ function game(browser, fn, payload = null) {
   return browser.evaluate(async ({fn, payload}) => {
     if (Array.isArray(payload)) payload = Uint8Array.from(payload);
     for (const field of ['start', 'lobby', 'previous_lobby', 'role_commit', 'death', 'ballot']) {
-      if (payload?.[field]) payload[field] = Uint8Array.from(payload[field]);
+      if (Array.isArray(payload?.[field])) payload[field] = Uint8Array.from(payload[field]);
     }
+    if (Array.isArray(payload?.ballot?.meeting)) payload.ballot.meeting = Uint8Array.from(payload.ballot.meeting);
     if (payload?.round) {
       payload.round.lobby = Uint8Array.from(payload.round.lobby);
       payload.round.role_commit = Uint8Array.from(payload.round.role_commit);

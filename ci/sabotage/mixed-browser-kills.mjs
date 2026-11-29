@@ -61,10 +61,15 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
   }
 
   async function approach(round, index, target) {
+    const browser = browsers[index];
     const view = await state(index, round.lobby);
     const [x, y] = spawn[own(target, view).seat];
+    await until(() => browser.evaluate(name => {
+      const map = document.getElementById('gameplay-map');
+      return !map.hidden && window.gameplayObservedPoints?.[name] != null;
+    }, names[index]), 45000);
     // Stop just short of the other player, using the real keyboard and map.
-    await walk(browsers[index], names[index], until, [[0,x],[1,y+16]]);
+    await walk(browser, names[index], until, [[0,x],[1,y+16]], {localOnly:true, timeout:30000});
   }
 
   async function kill(round, victim) {
@@ -143,7 +148,7 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
 
   await step('GHOST_TRAVERSES_WALL_AND_CAN_COMPLETE_CREW_TASK', async () => {
     const browser = browsers[victim];
-    await walk(browser, names[victim], until, [[1,45]]);
+    await walk(browser, names[victim], until, [[1,45]], {localOnly:true, timeout:30000});
     await complete(four, victim);
     await all(four, view => view.tasks_done === 1);
     await denied(browser, 'press_browser_emergency', four.scope.lobby);
