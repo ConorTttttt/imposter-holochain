@@ -13,7 +13,8 @@ const bundle = await build({
     contents: `export { mountBrowserMap } from "./ui/src/browser/map.ts";
       export { BROWSER_TASK_COUNTS, BROWSER_DEFAULT_TASK_COUNT, browserTaskList } from "./ui/src/browser/tasks.ts";
       export { mountBrowserMeetings } from "./ui/src/browser/meetings.ts";
-      export { mountBrowserChat } from "./ui/src/browser/chat.ts";`,
+      export { mountBrowserChat } from "./ui/src/browser/chat.ts";
+      export { mountBrowserVoice } from "./ui/src/browser/voice-controls.ts";`,
     resolveDir: root,
   },
   bundle: true, write: false, platform: "browser", format: "iife",

@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket } from "ws";
+import { VOICE_PROTOCOL } from "./voice-wire.js";
 import { MOVEMENT_PATH, movementChallenge, movementDigest } from "./movement-wire.js";
 
 const origin = "https://game.example.test";
@@ -92,4 +93,81 @@ test("movement relay binds coordinates to a signed agent and rejects replay and 
   const spoof = once(resumed.socket, "close");
   resumed.socket.send(JSON.stringify({ ...chat, hc: bob.agent }));
   assert.equal((await spoof)[0], 1008);
+});
+
+test("voice routes audio negotiation only to current authenticated sessions in the exact Lobby", { timeout: 12000 }, async (t) => {
+  const round = () => "u" + Buffer.concat([Buffer.from("842924", "hex"), randomBytes(36)]).toString("base64url");
+  const lobby = round(), otherLobby = round();
+  const alice = identity(), bob = identity(), outsider = identity(), stranger = identity();
+  const seats = new Map([[lobby, new Set([alice.agent, bob.agent])], [otherLobby, new Set([outsider.agent])]]);
+  const revoked = new Set<string>();
+  const relay = serveMovement(origin, 0, {
+    canChat: async () => false, admitted: (requested, agent) => requested === dna && !revoked.has(agent),
+    seated: async (round, agent) => Boolean(seats.get(round)?.has(agent)),
+  });
+  const clients: WebSocket[] = [];
+  t.after(() => { clients.forEach(socket => socket.terminate()); relay.close(); });
+  await once(relay, "listening");
+  const address = relay.address();
+  assert(address && typeof address === "object");
+  const port = address.port;
+  async function connect(user: ReturnType<typeof identity>, round: string, allowed = true) {
+    const socket = new WebSocket("ws://127.0.0.1:" + port + MOVEMENT_PATH, VOICE_PROTOCOL, { origin });
+    clients.push(socket);
+    const queue: any[] = [];
+    socket.on("message", bytes => queue.push(JSON.parse(bytes.toString())));
+    async function receive() {
+      while (!queue.length) await delay(10);
+      return queue.shift();
+    }
+    const { nonce } = await receive();
+    const digest = await movementDigest(movementChallenge(origin, dna, round, user.agent, nonce));
+    const close = once(socket, "close");
+    socket.send(JSON.stringify({ dna, lobby: round, agent: user.agent,
+      signature: sign(null, digest, user.privateKey).toString("base64") }));
+    if (!allowed) {
+      assert.equal((await close)[0], 1008);
+      return { socket, receive, queue, session: "" };
+    }
+    const ready = await receive();
+    assert.equal(ready.ready, true);
+    assert.equal(ready.lobby, round);
+    assert.match(ready.session, /^[a-f0-9]{32}$/);
+    assert.equal((await receive()).k, "voice-peers");
+    return { socket, receive, queue, session: ready.session as string };
+  }
+  const sender = await connect(alice, lobby);
+  const receiver = await connect(bob, lobby);
+  const other = await connect(outsider, otherLobby);
+  await connect(stranger, lobby, false);
+  assert.equal((await sender.receive()).peers.length, 2);
+  const frame = { k: "voice-signal", lobby, to: bob.agent, session: receiver.session, attempt: "a".repeat(32),
+    kind: "offer", restart: false, sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" };
+  sender.socket.send(JSON.stringify({ ...frame, to: outsider.agent, session: other.session }));
+  sender.socket.send(JSON.stringify(frame));
+  assert.deepEqual(await receiver.receive(), { ...frame, from: { agent: alice.agent, session: sender.session } });
+  assert.equal(other.queue.length, 0);
+
+  const oldSession = receiver.session;
+  receiver.socket.close();
+  assert.equal((await sender.receive()).peers.length, 1);
+  const next = await connect(bob, lobby);
+  assert.notEqual(next.session, oldSession);
+  await sender.receive();
+  sender.socket.send(JSON.stringify(frame));
+  sender.socket.send(JSON.stringify({ ...frame, session: next.session }));
+  assert.equal((await next.receive()).session, next.session);
+  assert.equal(next.queue.length, 0);
+
+  revoked.add(bob.agent);
+  const revokedClose = once(next.socket, "close");
+  sender.socket.send(JSON.stringify({ ...frame, session: next.session }));
+  assert.equal((await revokedClose)[0], 1008);
+  assert.equal(next.queue.length, 0);
+  assert.equal((await sender.receive()).peers.length, 1);
+  await connect(bob, lobby, false);
+
+  const senderClose = once(sender.socket, "close");
+  sender.socket.send(JSON.stringify({ ...frame, lobby: otherLobby }));
+  assert.equal((await senderClose)[0], 1008);
 });

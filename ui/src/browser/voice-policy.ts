@@ -1,0 +1,44 @@
+import { dist, HEARING_RADIUS, lineOfSight, WALL_MUFFLE, type Wall } from "../game/world.js";
+import { sabotageVision } from "./sabotage.js";
+import type { Point } from "./movement-wire.js";
+
+export type VoicePlayer = { agent: string; name: string; dead: boolean; vented?: boolean };
+export type VoiceMapSample = {
+  lobby: string;
+  positions: ReadonlyMap<string, Point>;
+  walls: Wall[];
+  lightsOut: boolean;
+};
+
+function proximity(from: Point, to: Point, range: number, walls: Wall[]) {
+  const fade = Math.max(0, Math.min(1, (range - dist(from.x, from.y, to.x, to.y)) / (range * 0.6)));
+  return fade * (lineOfSight(from.x, from.y, to.x, to.y, walls) ? 1 : WALL_MUFFLE);
+}
+
+export function voiceLevels(phase: "lobby" | "playing" | "meeting" | "ended", self: VoicePlayer,
+  players: VoicePlayer[], crewVision: number, impostorVision: number, role: 0 | 1 | null, map: VoiceMapSample | null) {
+  const levels = new Map<string, { receive: number; send: boolean }>();
+  const lightsOut = Boolean(map?.lightsOut);
+  const range = sabotageVision(role === 1 ? impostorVision : crewVision, role, self.dead, lightsOut) ?? HEARING_RADIUS;
+  const maxLivingRange = Math.max(sabotageVision(crewVision, 0, false, lightsOut) ?? HEARING_RADIUS,
+    sabotageVision(impostorVision, 1, false, lightsOut) ?? HEARING_RADIUS);
+  const own = map?.positions.get(self.agent);
+  for (const player of players) {
+    if (player.agent === self.agent) continue;
+    const group = phase === "lobby" || phase === "ended";
+    const other = map?.positions.get(player.agent);
+    const distanceGain = map && own && other ? proximity(own, other, range, map.walls) : 0;
+    const audible = !self.vented && !player.vented;
+    const receive = group ? 1 : !audible || player.dead && !self.dead ? 0 :
+      phase === "meeting" || player.dead ? 1 : distanceGain;
+    // A living sender does not know other players' private roles, so outside
+    // meetings use their maximum supported hearing distance. Receiver gain
+    // applies their actual role, vision, sabotage state, and shared wall rules.
+    const inRange = own && other && dist(own.x, own.y, other.x, other.y) <
+      (player.dead ? HEARING_RADIUS : maxLivingRange);
+    const send = group || audible && (!self.dead || player.dead) &&
+      (phase === "meeting" || self.dead || Boolean(inRange));
+    levels.set(player.agent, { receive, send });
+  }
+  return levels;
+}
