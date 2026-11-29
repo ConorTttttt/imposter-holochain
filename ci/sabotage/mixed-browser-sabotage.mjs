@@ -158,7 +158,11 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
         await until(() => selected(index, lobby));
       });
     }
-    await checkpoint('LOBBY_SEATS', () => every(lobby, snapshot => seated(snapshot, participants.length)));
+    await checkpoint('LOBBY_SEATS', async () => {
+      await every(lobby, snapshot => seated(snapshot, participants.length));
+      await Promise.all(participants.map(index => until(() => browsers[index].evaluate(code =>
+        document.getElementById('active-code').textContent === code, code))));
+    });
     const commit = await checkpoint('ROUND_NATIVE_COMMIT', async () => {
       const commit = await event(host, 'start-round', 'start');
       await every(lobby, snapshot => snapshot.phase === 'playing' && !snapshot.result && snapshot.tasks.length &&
@@ -296,11 +300,16 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     const observeDoor = await observeLockdown(host, names[0]);
     await until(async () => (await observeDoor())?.closed === false);
     await uiRequest(round, 'Lock room', 0);
-    await step('SABOTAGE_LOCKDOWN_NATIVE_AND_PAINTED', async () => {
+    const lockdown = await step('SABOTAGE_LOCKDOWN_NATIVE_AND_PAINTED', async () => {
       // The host can observe the short-lived write locally. Waiting for every DHT
       // replica before pressing a key can consume the collision window.
-      await until(async () => (await state(0, round.lobby)).browser_sabotage.doors.some(door => door.room === 0), 8000);
+      const timing = await until(async () => {
+        const snapshot = (await state(0, round.lobby)).browser_sabotage;
+        const active = snapshot?.doors.find(door => door.room === 0);
+        return active && {deadline: active.until_ms, nextUse: snapshot.doors_ready_at_ms};
+      }, 8000);
       await until(async () => (await observeDoor())?.closed === true, 8000);
+      return timing;
     });
     await step('SABOTAGE_LOCKDOWN_LIVING_AVATAR_BLOCKED', async () => {
       await host.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
@@ -309,7 +318,9 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
       assert.ok(collision?.closed && collision.y >= 284 && collision.y <= 290 && Math.abs(collision.x - 1200) <= 8);
     });
     await step('SABOTAGE_LOCKDOWN_DEADLINE_REOPENS_PASSAGE', async () => {
-      await every(round.lobby, view => !view.browser_sabotage.doors.length, 15000);
+      await every(round.lobby, ({browser_sabotage: snapshot}) => !snapshot.doors.length &&
+        Number(snapshot.sampled_at_ms) >= Number(lockdown.deadline) &&
+        snapshot.doors_ready_at_ms === lockdown.nextUse, 15000);
       await until(async () => (await observeDoor())?.closed === false, 8000);
       await host.holdKey('s', 450);
       const reopened = await observeDoor();

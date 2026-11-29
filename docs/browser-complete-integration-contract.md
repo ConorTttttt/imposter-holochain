@@ -1,6 +1,6 @@
 # Complete browser integration contract
 
-The authoritative integration ref is `integration/browser-complete-gameplay`. For any tested or packaged candidate, use the immutable commit recorded in that candidate's `release-manifest.json`, and require the same commit in the same-run acceptance evidence. The hardened starting point is `30e10d7c027f770a8e6af39df4055aa58b3a1922`. It already includes the unified and extended baselines and the accepted native death executor.
+The authoritative integration ref is `integration/browser-complete-gameplay`. For any tested or packaged candidate, use the immutable commit recorded in that candidate's `release-manifest.json`, and require the same commit in the same-run acceptance evidence. The hardened starting point is `30e10d7c027f770a8e6af39df4055aa58b3a1922`. It already includes the unified and extended baselines and the accepted native death executor. The later validation tip `c5a96e001e1fbe0bcc6a63f27065921727dae46f` is reconciled into this branch. Its door timing and rendered Lobby checks are included, and the complete release uses one gateway pin and packaging verifier.
 
 | Reviewed input | Revision |
 | --- | --- |
