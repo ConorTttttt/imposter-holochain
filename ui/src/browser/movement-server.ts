@@ -3,6 +3,9 @@ import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { MOVEMENT_PATH, movementChallenge, movementDigest, validChat, validMovementPosition } from "./movement-wire.js";
 
+import { VOICE_FRAME_LIMIT, VOICE_PROTOCOL } from "./voice-wire.js";
+import { voiceRelay } from "./voice-server.js";
+
 import type { nativeMembership } from "./relay-membership.js";
 
 export function serveMovement(origin: string, port: number, membership: Awaited<ReturnType<typeof nativeMembership>>) {
@@ -18,20 +21,26 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
 
   const http = createServer((_request, response) => response.writeHead(404).end());
   const server = new WebSocketServer({ noServer: true, maxPayload: 1536, perMessageDeflate: false });
+  const voiceServer = new WebSocketServer({ noServer: true, maxPayload: VOICE_FRAME_LIMIT, perMessageDeflate: false });
+  const joinVoice = voiceRelay();
   const rooms = new Map<string, Map<string, WebSocket>>();
 
   http.on("upgrade", (request, socket, head) => {
-    if (request.url !== MOVEMENT_PATH || request.headers.origin !== origin || server.clients.size >= 128) {
+    const protocol = request.headers["sec-websocket-protocol"];
+    if (request.url !== MOVEMENT_PATH || request.headers.origin !== origin || server.clients.size + voiceServer.clients.size >= 128 ||
+        (protocol !== undefined && protocol !== VOICE_PROTOCOL)) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
-    server.handleUpgrade(request, socket, head, (connection) => server.emit("connection", connection));
+    const target = protocol === VOICE_PROTOCOL ? voiceServer : server;
+    target.handleUpgrade(request, socket, head, (connection) => target.emit("connection", connection));
   });
 
-  server.on("connection", (connection) => {
+  function connect(connection: WebSocket, voice: boolean) {
     audit("CHALLENGE");
     const nonce = randomBytes(32).toString("hex");
-    let seat: { dna: string; lobby: string; agent: string; room: Map<string, WebSocket> } | null = null;
+    let seat: { dna: string; lobby: string; agent: string; room?: Map<string, WebSocket> } | null = null;
+    let routeVoice: ((packet: unknown) => void) | undefined;
     let verifying = false;
     let last = 0;
     let lastChat = 0;
@@ -40,7 +49,7 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
     const heartbeat = setInterval(async () => {
       if (seat) {
         try {
-          if (!membership.admitted(seat.dna, seat.agent) || !await membership.seated(seat.lobby, seat.agent))
+          if (!membership.admitted(seat.dna, seat.agent) || !await membership.seated(seat.lobby, seat.agent, voice))
             return connection.close(1008);
         } catch {
           return connection.close(1008);
@@ -58,7 +67,7 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
     connection.on("close", () => {
       clearTimeout(deadline);
       clearInterval(heartbeat);
-      if (!seat || seat.room.get(seat.agent) !== connection) return;
+      if (!seat || seat.room?.get(seat.agent) !== connection) return;
       seat.room.delete(seat.agent);
       if (!seat.room.size) rooms.delete(seat.lobby);
     });
@@ -74,6 +83,7 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
       }
       if (seat) {
         if (!membership.admitted(seat.dna, seat.agent)) return connection.close(1008);
+        if (voice) return routeVoice?.(packet);
         const now = Date.now();
         let frame: string;
         if (validMovementPosition(packet)) {
@@ -96,7 +106,7 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
         } else {
           return connection.close(1008);
         }
-        for (const [recipient, peer] of seat.room) {
+        for (const [recipient, peer] of seat.room ?? []) {
           if (!membership.admitted(seat.dna, recipient)) { peer.close(1008); continue; }
           if (peer !== connection && peer.readyState === WebSocket.OPEN && peer.bufferedAmount < 4096) peer.send(frame);
         }
@@ -114,8 +124,19 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
         if (!verify(null, digest, { key, format: "der", type: "spki" }, Buffer.from(signature, "base64")))
           return connection.close(1008);
         if (!membership.admitted(dna, agent)) { audit("ADMISSION_DENIED"); return connection.close(1008); }
-        if (!await membership.seated(lobby, agent)) { audit("SEAT_UNAVAILABLE"); return connection.close(1008); }
+        if (!await membership.seated(lobby, agent, voice)) { audit("SEAT_UNAVAILABLE"); return connection.close(1008); }
         if (connection.readyState !== WebSocket.OPEN) return;
+        if (!membership.admitted(dna, agent)) return connection.close(1008);
+        if (voice) {
+          seat = { dna, lobby, agent };
+          clearTimeout(deadline);
+          const route = joinVoice(connection, dna, lobby, agent, () => membership.admitted(dna, agent));
+          if (typeof route === "function") {
+            routeVoice = route;
+            audit("VOICE_READY");
+          }
+          return;
+        }
         const room = rooms.get(lobby) ?? new Map<string, WebSocket>();
         if (room.has(agent)) return connection.close(1013);
         seat = { dna, lobby, agent, room };
@@ -129,7 +150,9 @@ export function serveMovement(origin: string, port: number, membership: Awaited<
         connection.close(1008);
       }
     });
-  });
+  }
+  server.on("connection", connection => connect(connection, false));
+  voiceServer.on("connection", connection => connect(connection, true));
 
   http.listen(port, "127.0.0.1");
   return http;

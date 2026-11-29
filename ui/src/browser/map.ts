@@ -63,7 +63,7 @@ type MapUpdate = {
 
 const MOVEMENT_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowleft", "arrowdown", "arrowright"]);
 
-export function mountBrowserMap() {
+export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void) {
   const panel = document.querySelector<HTMLElement>("#gameplay-map")!;
   const canvas = panel.querySelector("canvas")!;
   canvas.width = VIEW_W;
@@ -84,6 +84,7 @@ export function mountBrowserMap() {
   let self: Point = spawnFor(null);
   let identity: string | null = null;
   let scope: string | null = null;
+  let lastVoiceSample = 0;
   let movement: BrowserMovement | null = null;
   let players: (Omit<Player, "key"> & { agent: string })[] = [];
   const ventButton = panel.querySelector<HTMLButtonElement>("#use-vent")!;
@@ -373,8 +374,12 @@ export function mountBrowserMap() {
     if (status.textContent !== transportStatus) status.textContent = transportStatus;
     const room = roomAt(self.x, self.y)?.name ?? "Corridor";
     if (location.textContent !== room) location.textContent = room;
-    if (view) view = { ...view, roleCommit: snapshot?.role_commit ?? null, players: participants, walls, closedDoors: [...closedDoors, ...airlockDoors], visionRadius: vision,
+    if (view) view = { ...view, roleCommit: snapshot?.role_commit ?? null, players: participants, walls, closedDoors: [...closedDoors, ...airlockDoors], lightsOut, visionRadius: vision,
       occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y, walls) };
+    if (view && onVoiceSample && now - lastVoiceSample >= 100) {
+      lastVoiceSample = now;
+      onVoiceSample(view);
+    }
     const rows = dots.map(({ keyB64, name, color, isMe }) => ({ keyB64, name, color, isMe }));
     const label = JSON.stringify(rows);
     if (label !== rosterLabel) {
@@ -393,7 +398,7 @@ export function mountBrowserMap() {
     update({ authenticated, paused, state: latest, dna, lobby, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, submitScan, callMeeting, requestKill, toBytes }: MapUpdate) {
       if (!authenticated || !latest || !agent || !lobby) view = null;
       else if (view?.lobby !== lobby || view.identity !== agent || view.phase !== latest.phase || latest.phase !== "playing" || paused) {
-        view = { lobby, roleCommit: latestSabotage?.snapshot.lobby === lobby ? latestSabotage.snapshot.role_commit : null, phase: latest.phase, identity: agent, walls: WALLS, closedDoors: [], visionRadius: null,
+        view = { lobby, roleCommit: latestSabotage?.snapshot.lobby === lobby ? latestSabotage.snapshot.role_commit : null, phase: latest.phase, identity: agent, walls: WALLS, closedDoors: [], lightsOut: false, visionRadius: null,
           players: latest.players.map((player) => ({ agent: hash(player.key), dead: player.dead, position: null, inVent: false })),
           occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y) };
       }
