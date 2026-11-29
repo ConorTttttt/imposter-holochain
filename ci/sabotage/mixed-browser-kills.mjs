@@ -226,7 +226,8 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
       assert.deepEqual(view.result, views[0].result);
       assert.equal(view.bodies.length, 1);
       assert.equal(hash(view.bodies[0].key), agents[victim3]);
-      assert.deepEqual(view.bodies[0].death, views[0].bodies[0].death);
+      assert.equal(Object.values(view.bodies[0].death).length, 39);
+      assert.equal(hash(view.bodies[0].death), hash(views[0].bodies[0].death));
     }
     await denied(browsers[three.impostor], 'request_browser_kill', {round: three.scope,
       action: {victim_seat: own(0, views[0]).seat, x: 1200, y: 200}});
@@ -240,7 +241,7 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
     host = browsers[0];
     await until(() => host.evaluate(() =>
       document.getElementById('connection-state').dataset.status === 'ready'));
-    assert.deepEqual(await native(host, 'get_selected_browser_lobby'), three.scope.lobby);
+    assert.equal(hash(await native(host, 'get_selected_browser_lobby')), three.lobby);
     await prepareMovement(host, names[0]);
 
     const assertCommittedDeath = async () => {
