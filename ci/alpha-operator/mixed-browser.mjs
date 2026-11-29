@@ -6,6 +6,7 @@ import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {launchChromium, launchFirefox} from './mixed-browser-drivers.mjs';
+import {browserVoiceAcceptance} from './browser-voice-acceptance.mjs';
 import {acceptRepeatableBrowserLobbies} from './repeatable-browser-acceptance.mjs';
 
 const appId = 'imposter-browser-poc';
@@ -509,9 +510,9 @@ async function main(config, command) {
     const accept = config.sabotageFixture
       ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
       : acceptRepeatableBrowserLobbies;
-    await accept({
+    const checks = {
       agents, browsers, dna: config.dna, step, until,
-      fourPlayer: config.acceptanceSuite === 'four-player',
+      fourPlayer: ['four-player', 'voice-four'].includes(config.acceptanceSuite),
       interruptRelay: fixture ? async observeOutage => {
         await stopFixtureRelay();
         await observeOutage();
@@ -542,10 +543,16 @@ async function main(config, command) {
         await until(() => session(browsers[index], config.gateway), 95000);
         requireCheck(await installed(browsers[index], config.dna, agents[index]), label + '_INSTALLED_DNA_CHANGED');
       },
-    });
+    };
+    if (config.voiceFixture) {
+      report.voice = {};
+      checks.voice = browserVoiceAcceptance({...checks, report: report.voice});
+    }
+    await accept(checks);
   }
   report.status = command === 'round'
     ? {sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
+      voice: 'THREE_PLAYER_VOICE_VERIFIED', 'voice-four': 'FOUR_PLAYER_VOICE_VERIFIED',
       unified: 'REPEATABLE_ROUNDS_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();

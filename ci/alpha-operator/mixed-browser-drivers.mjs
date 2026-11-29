@@ -11,6 +11,8 @@ export async function launchChromium(config, profile) {
     // Only the public key of the disposable localhost fixture certificate.
     args.push(`--ignore-certificate-errors-spki-list=${config.fixtureSpki}`);
   }
+  if (config.voiceFixture) args.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+    '--use-file-for-fake-audio-capture=' + config.voiceFixture);
   const context = await chromium.launchPersistentContext(profile, {
     channel: 'chromium', headless: true, args,
   });
@@ -18,6 +20,7 @@ export async function launchChromium(config, profile) {
   return {
     navigate: path => page.goto(config.frontend + path, {waitUntil: 'domcontentloaded'}),
     evaluate: (fn, arg) => page.evaluate(fn, arg),
+    click: selector => page.locator(selector).click(),
     async holdKey(key, duration) {
       await page.keyboard.down(key);
       try {
@@ -53,6 +56,10 @@ export async function launchFirefox(config, profile) {
       prefs: {
         'extensions.webextensions.keepStorageOnUninstall': true,
         'extensions.webextensions.keepUuidOnUninstall': true,
+        ...(config.voiceFixture ? {
+          'media.navigator.streams.fake': true,
+          'media.navigator.permission.disabled': true,
+        } : {}),
       },
     },
   }}});
@@ -83,6 +90,12 @@ export async function launchFirefox(config, profile) {
         `});
         if (result.failed) throw Error('Firefox application check failed');
         return result.value;
+      },
+      async click(selector) {
+        const {['element-6066-11e4-a52e-4f735466cecf']: element} = await call('POST', '/element', {
+          using: 'css selector', value: selector,
+        });
+        await call('POST', '/element/' + element + '/click', {});
       },
       async holdKey(key, duration) {
         await call('POST', '/actions', {actions: [{type: 'key', id: 'gameplay',

@@ -179,6 +179,9 @@ function errorText(error) {
 }
 
 const browserVoice = imposterBrowserMap.mountBrowserVoice();
+window.addEventListener('imposter:voice-diagnostics', async event => {
+  if (typeof event.detail === 'function') event.detail(await browserVoice.diagnostics());
+});
 const browserMap = imposterBrowserMap.mountBrowserMap(browserVoice.map);
 const browserMeeting = imposterBrowserMap.mountBrowserMeetings(buttons);
 const browserChat = imposterBrowserMap.mountBrowserChat();

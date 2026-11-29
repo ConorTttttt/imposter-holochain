@@ -2,7 +2,7 @@ name: Unified Chromium and Firefox gameplay
 
 on:
   push:
-    branches: [integration/browser-extended-gameplay]
+    branches: [integration/browser-extended-gameplay, feature/browser-proximity-voice]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player]
+        suite: ${{ fromJSON(github.ref_name == 'feature/browser-proximity-voice' && '["voice","voice-four"]' || '["unified","sabotage","four-player"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:

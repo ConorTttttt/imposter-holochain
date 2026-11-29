@@ -79,7 +79,7 @@ function matchesRoster(snapshot, agents) {
     && agents.every(agent => snapshot.players.some(player => hash(player.key) === agent));
 }
 
-export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false}) {
+export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false, voice = null}) {
   const [host, guestA, guestB, firefox] = browsers;
   const seatCount = fourPlayer ? 4 : 3;
   const fixtureNames = fourPlayer ? [names[0], names[1], 'Map Chrome B', names[2]] : names;
@@ -127,6 +127,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     }
     await Promise.all(memberIndexes.map(i => waitRoster(browsers[i], lobby, memberIndexes)));
     await step(prefix + '_LOBBY_CHAT', () => checkChat(memberIndexes.map(i => browsers[i]), until, prefix));
+    await voice?.lobby(prefix, memberIndexes);
     const commit = await step(prefix + '_START_ROUND_BUTTON_AND_NATIVE_COMMIT', async () => {
       const action = await uiAction(browsers[0], 'start-round', 'start');
       assert.notEqual(action, lobby);
@@ -224,6 +225,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
         return {meeting: hash(snapshot.active_meeting.meeting), result: snapshot.result, roster: view.seats.map(seat => hash(seat.agent))};
       })));
     });
+    await voice?.results(prefix, memberIndexes);
     return {commit, root, final};
   }
 
