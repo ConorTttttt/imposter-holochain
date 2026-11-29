@@ -144,27 +144,37 @@ export async function acceptBrowserKills({agents, browsers, step, until, reconne
   });
 
   const victim = four.crew.find(index => index !== 0);
+  await step('FOUR_PLAYERS_GUEST_APPROACHES_CREWMATE', () => approach(four, four.impostor, victim));
+  await step('FOUR_PLAYERS_NATIVE_LIGHTS', async () => {
+    await killReady(four, victim);
+    await request(four, {kind:'lights'});
+    await all(four, view => Boolean(view.browser_sabotage.lights), 45000);
+  });
+  await step('FOUR_PLAYERS_LOCKDOWN_AND_GUEST_UI_KILL', async () => {
+    await killReady(four, victim);
+    await request(four, {kind:'doors', room:0});
+    // The door closes for only ten seconds. Trigger the kill after the
+    // host observes the native lockdown, while the door is still closed.
+    await until(async () => (await state(0, four.lobby))
+      .browser_sabotage.doors.some(door => door.room === 0), 15000);
+    await pressKill(four);
+  });
+  const body = await step('FOUR_PLAYERS_ALL_SEE_ONE_DEATH_AND_CONTINUE', async () => {
+    const views = await all(four, item => own(victim, item)?.dead && item.bodies.length === 1, 45000);
+    for (const view of views) {
+      assert.equal(view.phase, 'playing');
+      assert.equal(hash(view.bodies[0].key), agents[victim]);
+      assert.equal(hash(view.bodies[0].death), hash(views[0].bodies[0].death));
+    }
+    return views[0].bodies[0];
+  });
   await step('ACTIVE_KILL_SESSION_REVOKED', async () => {
     const view = await state(four.impostor, four.lobby);
-    const action = {victim_seat: own(victim, view).seat, x: 1200, y: 200};
+    const target = four.crew.find(index => index !== victim);
+    const action = {victim_seat: own(target, view).seat, x: 1200, y: 200};
     await reconnect(four.impostor, 'KILL_IMPOSTOR', () =>
       denied(browsers[four.impostor], 'request_browser_kill', {round: four.scope, action}));
     await until(async () => await native(browsers[four.impostor], 'get_browser_lobby_role', raw(four.lobby)) === 1);
-  });
-  const body = await step('FOUR_PLAYERS_LIGHTS_DOORS_AND_GUEST_KILL', async () => {
-    await approach(four, four.impostor, victim);
-    await killReady(four, victim);
-    await request(four, {kind:'lights'});
-    await all(four, view => Boolean(view.browser_sabotage.lights));
-    await request(four, {kind:'doors', room:0});
-    await all(four, view => view.browser_sabotage.doors.some(door => door.room === 0), 8000);
-    await killReady(four, victim);
-    await pressKill(four);
-    const [view] = await all(four, item => own(victim, item)?.dead);
-    assert.equal(view.phase, 'playing');
-    assert.equal(view.bodies.length, 1);
-    assert.equal(hash(view.bodies[0].key), agents[victim]);
-    return view.bodies[0];
   });
 
   await step('GHOST_TRAVERSES_WALL_AND_CAN_COMPLETE_CREW_TASK', async () => {
