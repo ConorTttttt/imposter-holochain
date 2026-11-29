@@ -60,6 +60,7 @@ export type CanvasView = {
   taskTarget: number;
   /** How far I see (map px); null = the whole map (no fog, or I'm a ghost). */
   vision: number | null;
+  minimapTasks?: readonly number[];
   headImage?: (keyB64: string) => HTMLImageElement | null;
 };
 
@@ -385,7 +386,7 @@ export function draw(ctx: CanvasRenderingContext2D, v: CanvasView): void {
   }
 
   ctx.restore(); // back to screen space: the world is done, only the minimap is left
-  drawMinimap(ctx, me, camX, camY, v.dots.filter((d) => inSight(me, v.vision, d.x, d.y, v.walls)));
+  drawMinimap(ctx, me, camX, camY, v.dots.filter((d) => inSight(me, v.vision, d.x, d.y, v.walls)), v);
 }
 
 // GREYBOX zone colours: only there so testers can tell the zones apart at a
@@ -488,6 +489,7 @@ function drawMinimap(
   camX: number,
   camY: number,
   visibleDots: Dot[],
+  view: CanvasView,
 ): void {
   const ox = VIEW_W - MINI_W - MINI_MARGIN;
   const oy = MINI_MARGIN;
@@ -508,6 +510,7 @@ function drawMinimap(
 
   ctx.fillStyle = "#5a3a2a";
   for (const t of TASKS) {
+    if (view.minimapTasks && !view.minimapTasks.includes(t.id)) continue;
     ctx.beginPath();
     ctx.arc(t.x * MINI_SCALE, t.y * MINI_SCALE, 1.5, 0, Math.PI * 2);
     ctx.fill();
@@ -516,6 +519,23 @@ function drawMinimap(
   ctx.beginPath();
   ctx.arc(EMERGENCY.x * MINI_SCALE, EMERGENCY.y * MINI_SCALE, 2, 0, Math.PI * 2);
   ctx.fill();
+
+  const activePanels = [
+    ...(view.lightsOut ? [LIGHTS_PANEL] : []),
+    ...(view.commsOut ? [COMMS_PANEL] : []),
+    ...(view.crisis ? CRISES[view.crisis.kind].panels : []),
+  ];
+  ctx.fillStyle = "#ffbc68";
+  for (const point of activePanels) {
+    ctx.fillRect(point.x * MINI_SCALE - 2, point.y * MINI_SCALE - 2, 4, 4);
+  }
+  ctx.strokeStyle = "#ff6b52";
+  for (const door of view.closedDoors) {
+    ctx.beginPath();
+    ctx.moveTo(door.ax * MINI_SCALE, door.ay * MINI_SCALE);
+    ctx.lineTo(door.bx * MINI_SCALE, door.by * MINI_SCALE);
+    ctx.stroke();
+  }
 
   for (const d of visibleDots) {
     ctx.fillStyle = d.isMe ? "#e6edf3" : d.color;
@@ -540,7 +560,7 @@ function drawMinimap(
 /** Whether a spot is visible from `me`: within my vision radius and not behind
  *  a wall — or anywhere, with no fog or as a ghost. The one place visibility is
  *  decided: bodies and players both go through it. */
-function inSight(
+export function inSight(
   me: { x: number; y: number } | undefined,
   vision: number | null,
   x: number,

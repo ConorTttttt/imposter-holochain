@@ -1,8 +1,9 @@
 import { Sounds, type Sfx } from "../game/sound.js";
 import {
-  COMMS_PANEL, CRISES, dist, LIGHTS_PANEL, lineOfSight, ROOMS, roomAt, TASK_HOLD_MS, TUNING, USE_RADIUS,
+  COMMS_PANEL, CRISES, LIGHTS_PANEL, ROOMS, roomAt, TASK_HOLD_MS, TUNING,
   type CrisisKind, type Wall,
 } from "../game/world.js";
+import { mapInteractionReach } from "./map-view.js";
 import type { Point } from "./movement-wire.js";
 
 export type SabotageAction =
@@ -42,7 +43,7 @@ export function closedSabotageRooms(snapshot: SabotageSnapshot, now: number) {
   return snapshot.doors.filter((door) => door.until_ms > now).map((door) => door.room);
 }
 
-export function nearbySabotageRepair(snapshot: SabotageSnapshot, self: Point, walls: Wall[], now: number) {
+export function nearbySabotageRepair(snapshot: SabotageSnapshot, self: Point, walls: Wall[], now: number, vision: number | null = null) {
   const candidates = [];
   if (snapshot.crisis && snapshot.crisis.ends_at_ms > now) {
     const { start, kind, panels } = snapshot.crisis;
@@ -53,8 +54,7 @@ export function nearbySabotageRepair(snapshot: SabotageSnapshot, self: Point, wa
   }
   if (snapshot.lights) candidates.push({ start: snapshot.lights, panel: 0, point: LIGHTS_PANEL, reactor: false, label: "Electrical Systems" });
   if (snapshot.comms) candidates.push({ start: snapshot.comms, panel: 0, point: COMMS_PANEL, reactor: false, label: "Communications Array" });
-  return candidates.find(({ point }) => dist(self.x, self.y, point.x, point.y) < USE_RADIUS &&
-    lineOfSight(self.x, self.y, point.x, point.y, walls));
+  return candidates.find(({ point }) => mapInteractionReach(self, point, vision, walls));
 }
 
 type Choice = { label: string; action: SabotageAction };
@@ -229,7 +229,7 @@ export function mountBrowserSabotage(panel: HTMLElement, canvas: HTMLCanvasEleme
       scope = nextScope;
       binding = next;
     },
-    tick(self: Point, walls: Wall[], dead: boolean, blocked: boolean, now: number) {
+    tick(self: Point, walls: Wall[], dead: boolean, blocked: boolean, now: number, vision: number | null, inVent: boolean) {
       const snapshot = binding?.snapshot;
       const nativeNow = snapshot ? snapshot.sampled_at_ms + Math.max(0, now - received) : 0;
       const crisis = snapshot?.crisis;
@@ -248,7 +248,7 @@ export function mountBrowserSabotage(panel: HTMLElement, canvas: HTMLCanvasEleme
       setText(timer, expired ? "Crisis time expired. Awaiting the round result." : crisis ?
         `${CRISES[crisis.kind].label} · ${Math.ceil((crisis.ends_at_ms - nativeNow) / 1000)}s · ` +
         CRISES[crisis.kind].panels.map((point, i) => `${roomAt(point.x, point.y)?.name ?? "Console"} ${i + 1} ${crisis.panels[i] ? (crisis.kind === "reactor" ? "held" : "fixed") : "open"}`).join(" · ") : "");
-      near = playing && snapshot && !dead && !expired ? nearbySabotageRepair(snapshot, self, walls, nativeNow) : undefined;
+      near = playing && snapshot && !dead && !inVent && !expired ? nearbySabotageRepair(snapshot, self, walls, nativeNow, vision) : undefined;
       repair.hidden = !near || !binding?.repair;
       repair.disabled = repair.hidden || blocked;
       setText(repair, near ? `Hold to repair ${near.label} (E)` : "Hold to repair (E)");

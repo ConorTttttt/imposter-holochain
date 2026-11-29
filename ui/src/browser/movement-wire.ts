@@ -6,6 +6,7 @@ export const POSITION_INTERVAL_MS = 100;
 export const POSITION_TIMEOUT_MS = 3500;
 
 export type Point = { x: number; y: number };
+export type MovementPosition = Point & { inVent: boolean };
 export type OutgoingChat = Pick<ChatMsg, "k" | "id" | "meeting" | "text">;
 
 export function validChat(value: unknown): value is OutgoingChat {
@@ -21,6 +22,13 @@ export function validPosition(value: unknown): value is [number, number] {
   const [x, y] = value;
   return Number.isFinite(x) && x >= PLAYER_R && x <= MAP_W - PLAYER_R &&
     Number.isFinite(y) && y >= PLAYER_R && y <= MAP_H - PLAYER_R;
+}
+
+// A vent flag is a presentation hint from the authenticated sender. Keep the
+// original two-coordinate frame for everyone outside the Maintenance Network.
+export function validMovementPosition(value: unknown): value is [number, number] | [number, number, true] {
+  return validPosition(value) || Array.isArray(value) && value.length === 3 &&
+    value[2] === true && validPosition(value.slice(0, 2));
 }
 
 // Sign a locally constructed, domain-separated transcript. The relay provides
