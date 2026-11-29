@@ -117,7 +117,7 @@ def candidate_gateway(pins, binary):
             "overlay_sha256", "source_tree", "rust_version", "sha256"}, "Candidate gateway metadata differs")
     require(pins["upstream_commit"] == "cab242d32c988fe5e4e9fd06ebc82ed043541aa2"
             and pins["recipe_commit"] == PINS["gateway"]["recipe_commit"]
-            and pins["overlay_sha256"] == digest(HERE.parents[1] / "ci/sabotage/apply-gateway.py")
+            and pins["overlay_sha256"] == digest(HERE.parents[1] / "ci/sabotage/gameplay-gateway.patch")
             and re.fullmatch(r"[0-9a-f]{40}", pins["source_tree"])
             and pins["rust_version"] == "1.96.1"
             and pins["sha256"] == digest(binary), "Candidate gateway source or executable pin differs")

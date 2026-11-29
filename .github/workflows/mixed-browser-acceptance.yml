@@ -2,7 +2,7 @@ name: Unified Chromium and Firefox gameplay
 
 on:
   push:
-    branches: [integration/browser-extended-gameplay]
+    branches: [integration/browser-extended-gameplay, validation/browser-gameplay-gateway]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
@@ -50,7 +50,6 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libclang-dev pkg-config build-essential
-          git fetch --no-tags origin "$(jq -er .gateway.recipe_commit release/browser-alpha/pins.json)"
           mkdir -p "$RUNNER_TEMP/sabotage-gateway"
           cp -a sabotage-gateway/. "$RUNNER_TEMP/sabotage-gateway/"
           bash ci/sabotage/build-gateway.sh "$RUNNER_TEMP/sabotage-gateway" "$RUNNER_TEMP/candidate-gateway"
@@ -64,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player]
+        suite: [unified, sabotage, four-player, kills]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -166,7 +165,7 @@ jobs:
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-repeatable.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-unified.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-sabotage.patch"
-          git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-four-player.patch"
+          git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-death.patch"
           cd "$RUNNER_TEMP/unified-native"
           nix develop --no-write-lock-file --command cargo check --locked -p game -p game_integrity --target wasm32-unknown-unknown
           nix develop --no-write-lock-file --command cargo test --locked -p game -p game_integrity -p imposter-core

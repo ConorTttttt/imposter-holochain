@@ -3,6 +3,7 @@
 import {createRecipientKey,rawPublicKey} from './hpke.mjs';
 import {verifyKeyAttestation} from './wire.mjs';
 const hex=a=>{if(!(a instanceof Uint8Array))throw Error('byte array required');return Array.from(a,b=>b.toString(16).padStart(2,'0')).join('');};
+const eq=(a,b)=>a instanceof Uint8Array&&b instanceof Uint8Array&&a.length===b.length&&a.every((x,i)=>x===b[i]);
 const hash=(a,label)=>{if(!(a instanceof Uint8Array)||a.length!==39)throw Error(label+' must be full 39-byte hash');return hex(a);};
 const key=x=>`${hash(x.dna,'dna')}:${hash(x.agent,'agent')}`;
 const replayKey=({dna,recipient,sender,commit,messageId})=>{
@@ -139,7 +140,6 @@ export async function openRoleStore(name='hwc-imposter-private-role-v1'){
      const cell=key({dna,agent});
      const t=db.transaction('trusted','readwrite',{durability:'strict'}),finished=done(t),s=t.objectStore('trusted');
      const prior=await req(s.get(cell));
-     const eq=(a,b)=>a instanceof Uint8Array&&b instanceof Uint8Array&&a.length===b.length&&a.every((x,i)=>x===b[i]);
      if(prior&&(attestation.epoch<prior.epoch||
        attestation.epoch>prior.epoch+1||
        (attestation.epoch===prior.epoch&&

@@ -15,7 +15,7 @@ selection = '''
     const readsBrowserSelection = zome_name === "game" && fn_name === "get_selected_browser_lobby";
     const readsBrowserRole = zome_name === "game" && fn_name === "get_browser_lobby_role";
     const writesBrowserGameplay = zome_name === "game" && [
-      "press_browser_emergency", "complete_browser_console", "browser_commit_vote",
+      "press_browser_emergency", "report_browser_body", "complete_browser_console", "browser_commit_vote",
       "browser_reveal_vote", "browser_resolve_meeting",
     ].includes(fn_name);
     if (selectsBrowserLobby || readsBrowserSelection || readsBrowserRole || writesBrowserGameplay) {
