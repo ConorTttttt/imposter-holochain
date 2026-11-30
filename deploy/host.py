@@ -79,7 +79,7 @@ def checked_parent(base):
                   f"Installation path requires a root-owned directory with safe permissions at {path}")
 
 
-def check_host(config, *, install_dependencies):
+def check_host(config, *, install_dependencies, restored_config=None):
     platform_check()
     check(Path("/run/systemd/system").is_dir(), "Boot Ubuntu with systemd as PID 1 before installing services")
     base = Path(config["directory"])
@@ -95,14 +95,21 @@ def check_host(config, *, install_dependencies):
         # Signed metadata is often stale or partial on fresh cloud images.
         # Resolve package compatibility against refreshed lists before installing anything.
         install_apt(missing)
-    config_dir = base / "config"
-    if config["tls"] == "files" and not (config_dir / "tls.crt").is_file():
-        for key in ("certificate", "key"):
-            source = Path(config[key])
-            check(source.is_file() and not source.resolve().is_relative_to(base),
-                  f"Supply a regular TLS {key} file outside the installation")
-        if shutil.which("openssl"):
-            verify_certificate(config)
+    config_dir = restored_config or base / "config"
+    if config["tls"] == "files":
+        if restored_config:
+            tls = {**config, "certificate": str(config_dir / "tls.crt"), "key": str(config_dir / "tls.key")}
+            for field in ("certificate", "key"):
+                check(Path(tls[field]).is_file(), "Backup is missing the configured TLS certificate or key")
+            if shutil.which("openssl"):
+                verify_certificate(tls)
+        elif not (config_dir / "tls.crt").is_file():
+            for field in ("certificate", "key"):
+                source = Path(config[field])
+                check(source.is_file() and not source.resolve().is_relative_to(base),
+                      f"Supply a regular TLS {field} file outside the installation")
+            if shutil.which("openssl"):
+                verify_certificate(config)
     return missing
 
 

@@ -504,13 +504,14 @@ def restore(args):
         check(not args.directory or args.directory == base, "Restore must use the original absolute path")
         check(not args.instance or args.instance == config["name"], "Restore must use the original instance name")
         check(not base.exists() and not base.is_symlink(), "Restore requires the original path to be vacant. Existing state was preserved.")
-        host.check_host(config, install_dependencies=False)
+        host.check_host(config, install_dependencies=False, restored_config=stage / "config")
         host.check_registration(base, config)
         check(not caddy_state(config).exists() and not caddy_state(config).is_symlink(),
               "An existing proxy state directory conflicts with the backup")
         check_ports(config)
+        print(f"Restore verified backup for {config['name']} to {base}")
         check(args.yes, "Review the backup destination and pass --yes to restore")
-        host.check_host(config, install_dependencies=True)
+        host.check_host(config, install_dependencies=True, restored_config=stage / "config")
         base.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=base.parent, prefix=".restore-") as pending_dir:
             pending = Path(pending_dir) / "instance"
