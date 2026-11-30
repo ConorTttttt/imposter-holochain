@@ -160,7 +160,7 @@ def install_plan(args):
     if missing:
         print("Missing package candidates will be resolved against refreshed signed Ubuntu metadata before installation.")
     print(json.dumps({"plan": config, "existing_managed": marker.is_file(), "missing_ubuntu_packages": missing},
-                     indent=2, sort_keys=True))
+                     indent=2, sort_keys=True), flush=True)
     if not args.dry_run:
         if args.config:
             check(args.yes, "Review the deployment plan and rerun with --yes to apply it unattended")
