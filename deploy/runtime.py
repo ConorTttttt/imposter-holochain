@@ -8,7 +8,7 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE / "reviewed/release/browser-alpha")]
-from deploy import authority_cells, configuration, native_command, run_gateway
+from deploy import authority_cells, configuration, init_native_unattended, native_command, run_gateway
 from package import load
 
 
@@ -27,11 +27,13 @@ def main(base, role):
                     credential=(credentials / "gateway").read_text().strip())
     if role in ("native", "init-native", "native-status", "relay"):
         os.environ["PATH"] = (base / "toolchain/native-path").read_text().strip() + ":/usr/bin:/bin"
-        if role in ("native", "init-native"):
-            credential = ((credentials / "native").read_text().strip() if role == "native"
-                          else sys.stdin.readline().rstrip("\n"))
-            native_command("run-native" if role == "native" else role, package, public,
-                           paths["native_authority_root"], authority_ports, credential=credential)
+        if role == "init-native":
+            init_native_unattended(package, public, paths["native_authority_root"], authority_ports,
+                                   sys.stdin.readline().rstrip("\n"))
+            return
+        if role == "native":
+            native_command("run-native", package, public, paths["native_authority_root"], authority_ports,
+                           credential=(credentials / "native").read_text().strip())
             return
         dna = load(package / "release-manifest.json")["game"]["dna_hash"]
         if role == "native-status":

@@ -92,14 +92,19 @@ The plan lists the reviewed Git revision and missing Ubuntu packages. The instal
 
 ### Gateway artifact
 
-For a source build, obtain the pinned gateway archive before resuming with the signed identity. On a workstation with GitHub Actions read access, run the following and copy the ZIP to the server. The installer verifies its pinned digest, source archive, provenance and executable before use.
+For a source build, obtain the pinned gateway archive before resuming with the signed identity. The versioned asset is staged in a draft release. GitHub users with draft-release access can download it with the first command. GitHub Actions readers can use the second command while the original artifact remains available. Run this on the server or copy the verified ZIP from your workstation.
+
+```bash
+gh release download browser-complete-gateway-b083ad43 -R ConorTttttt/imposter-holochain \
+  --pattern reviewed-gateway-b083ad43.zip --output reviewed-gateway.zip
+```
 
 ```bash
 gh api repos/ConorTttttt/imposter-holochain/actions/artifacts/15311312957/zip > reviewed-gateway.zip
 printf '%s  %s\n' b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36 reviewed-gateway.zip | sha256sum --check
 ```
 
-Expected archive SHA-256 is `b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36`. Supply it with `--gateway-archive /absolute/reviewed-gateway.zip`. If you have the reviewed unpacked files, use `--gateway-directory /absolute/reviewed-gateway`. The installer can also use an already authenticated `gh` on the server. Preserve a copy of the artifact because Actions artifacts can expire. [Reviewed gateway artifact](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46264168762/artifacts/15311312957)
+Run the SHA-256 check above whichever source you used. Supply the ZIP with `--gateway-archive /absolute/reviewed-gateway.zip`. The installer verifies the ZIP, executable, source archive and build provenance. For already verified extracted files, use `--gateway-directory /absolute/reviewed-gateway`. [Versioned draft asset](https://github.com/ConorTttttt/imposter-holochain/releases/tag/untagged-ccddc4bd30746b76e5ef) · [Original reviewed artifact](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46264168762/artifacts/15311312957)
 
 For a previously built **operator** release, supply the verified ZIP or tar archive, its independently recorded archive digest and its manifest digest. Set `revision` in the plan to the manifest’s reviewed source commit. The host browser profile must own the public key already bound into that package. Use `--release-url https://github.com/ConorTttttt/imposter-holochain/releases/download/TAG/ASSET.zip` for a GitHub Release asset. Set these variables from the independently reviewed release record.
 
