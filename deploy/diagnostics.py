@@ -3,6 +3,7 @@ from base64 import b64encode
 import hashlib
 import hmac
 import http.client
+import re
 import secrets
 import shutil
 import socket
@@ -109,6 +110,29 @@ def probe_https(base, config, release, *, local=False):
 def all_units(config):
     failed = [role for role in host.service_names(config) if not host.active(host.role_unit(config, role))]
     check(not failed, "Inactive services " + ", ".join(failed) + ". Check imposter-server logs.")
+
+
+def check_native_relay_certificate_errors(config):
+    for role in ("native", "gateway"):
+        unit = host.role_unit(config, role)
+        invocation = host.ctl("show", unit, "--property=InvocationID", "--value",
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+        check(re.fullmatch(r"[0-9a-f]{32}", invocation) and invocation != "0" * 32,
+              f"Cannot identify the current {role} service invocation. Check its systemd status.")
+        result = subprocess.run(["journalctl", "--boot", "--unit", unit,
+                                 f"_SYSTEMD_INVOCATION_ID={invocation}", "--grep=UnknownIssuer",
+                                 "--output=cat", "--no-pager", "--quiet"],
+                                capture_output=True, text=True, timeout=10)
+        # journalctl --grep returns 1 when no lines match.
+        check(result.returncode in (0, 1) and not result.stderr,
+              f"Cannot inspect the {role} service journal for relay certificate errors.")
+        for line in result.stdout.splitlines():
+            if "iroh" in line.lower() and "relay" in line.lower():
+                raise Error(f"The {role} Iroh relay client reported UnknownIssuer in its current service run. "
+                            "Check the relay hostname, full chain and the native client's trusted roots. "
+                            "Holochain 0.7.0 uses Iroh's embedded WebPKI roots for relay TLS. "
+                            "A private CA requires a reviewed native build that trusts that CA. "
+                            f"See imposter-server logs --instance {config['name']} --service {role}.")
 
 
 def await_ready(base, config, timeout=150):
@@ -273,6 +297,7 @@ def doctor(base, config):
         run("service_activity", lambda: all_units(config))
         run("backend_loopback_listeners", lambda: probe_listeners(config))
         run("native_authorities_and_dna", lambda: host.service(base, config, "native-status", capture_output=True))
+        run("native_relay_certificate_errors_absent", lambda: check_native_relay_certificate_errors(config))
         run("tls_assets_gateway_admin_isolation_movement_and_voice", lambda: probe_https(base, config, release))
         if config["turn"]:
             run("authenticated_turn_allocation", lambda: turn_probe(base, config))

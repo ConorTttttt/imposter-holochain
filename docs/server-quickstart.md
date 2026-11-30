@@ -61,6 +61,8 @@ Return to the enrolled Chromium profile and choose **Install and connect**. For 
 
 Use a dedicated Ubuntu 24.04 x86-64 server or a disposable Ubuntu candidate with systemd and at least 4 GiB free. Use a separate directory, hostname and set of backend ports for each candidate. The wizard defaults to `/mnt/holochain/imposter-server`. If that directory already contains a deployment, select a new directory such as `/mnt/holochain/imposter-candidate`.
 
+The 4 GiB installer check applies to the instance filesystem. An already built release still needs space for its archives, persistent state and the pinned native runtime in `/nix/store`. Building on the server also needs space for the source checkouts, dependency downloads and compilation output. Check free space on the instance, Nix store and temporary filesystems if they are mounted separately. The installer floor is independent of the space needed by browser profiles on the acceptance runner.
+
 You need two browser HTTPS origins and operator-approved native bootstrap and relay URLs. The installer uses its own Caddy service for the instance. Choose unoccupied HTTPS addresses and ports, and point DNS at those addresses. Its gateway, native admin and relay backend listeners use IPv4 loopback.
 
 | Deployment | Example frontend and gateway | Configuration |

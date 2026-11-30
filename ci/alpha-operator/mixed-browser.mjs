@@ -490,20 +490,20 @@ async function main(config, command) {
   await step(fixture ? 'ALL_FIXTURE_GATEWAY_SESSIONS' : 'FOUR_OPERATOR_GATEWAY_SESSIONS', async () => {
     await Promise.all(browsers.map(browser => until(() => session(browser, config.gateway), 90000)));
   });
-  if (config.mode === 'fixture') {
-    await step('ALL_FIXTURE_DNA_REGISTRATIONS', async () => {
-      const {DatabaseSync} = await import('node:sqlite');
-      const db = new DatabaseSync(config.fixtureAdmissionDb, {readOnly: true});
-      try {
-        const registered = db.prepare('SELECT 1 FROM session_dnas WHERE dna_hash = ? AND agent_pubkey = ?');
-        await until(async () => agents.every(agent => registered.get(config.dna, agent)), 30000);
-      } finally {
-        db.close();
-      }
-    });
-  } else {
+  await step(fixture ? 'ALL_FIXTURE_DNA_REGISTRATIONS' : 'ALL_OPERATOR_DNA_REGISTRATIONS', async () => {
+    const {DatabaseSync} = await import('node:sqlite');
+    const db = new DatabaseSync(fixture ? config.fixtureAdmissionDb : config.admissionDb, {readOnly: true});
+    try {
+      const registered = db.prepare('SELECT 1 FROM session_dnas WHERE dna_hash = ? AND agent_pubkey = ?');
+      await until(async () => agents.every(agent => registered.get(config.dna, agent)), 30000);
+    } finally {
+      db.close();
+    }
+  });
+  if (!fixture) {
+    const selections = await step('OPERATOR_MINIMAL_COORDINATOR_READ', () =>
+      Promise.all(browsers.map(browser => game(browser, 'get_selected_browser_lobby'))));
     await step('OPERATOR_UNUSED_HOST_BOUND_DEPLOYMENT', async () => {
-      const selections = await Promise.all(browsers.map(browser => game(browser, 'get_selected_browser_lobby')));
       requireCheck(selections.every(selected => selected === null), 'OPERATOR_LOBBY_ALREADY_EXISTS');
       const states = await Promise.all(browsers.map(browser => game(browser, 'get_game_state')));
       states.forEach((state, index) => checkUnusedOperatorGame(state, agents[index]));

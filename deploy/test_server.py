@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
+import diagnostics
 import host
 import operations
 import releases
@@ -77,6 +78,37 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("respond @admin 404", caddy)
         self.assertIn("respond @voice 403", caddy)
         self.assertIn("root * \"/mnt/holochain/imposter-server/active/web/current\"", caddy)
+
+
+class NativeRelayDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        self.config = settings.read_json(HERE / "config.example.json")
+
+    @patch("diagnostics.subprocess.run")
+    @patch("diagnostics.host.ctl")
+    def test_reports_iroh_certificate_errors_without_printing_journal_contents(self, systemctl, journal):
+        systemctl.return_value.stdout = "a" * 32 + "\n"
+        journal.side_effect = [
+            subprocess.CompletedProcess([], 0, "bootstrap: invalid peer certificate: UnknownIssuer", ""),
+            subprocess.CompletedProcess([], 0, "iroh::socket::transports::relay: UnknownIssuer private.example", ""),
+        ]
+        with self.assertRaisesRegex(settings.Error, "gateway Iroh relay client reported UnknownIssuer") as error:
+            diagnostics.check_native_relay_certificate_errors(self.config)
+        self.assertNotIn("private.example", str(error.exception))
+        for role, call in zip(("native", "gateway"), journal.call_args_list, strict=True):
+            command = call.args[0]
+            self.assertIn(host.role_unit(self.config, role), command)
+            self.assertIn("_SYSTEMD_INVOCATION_ID=" + "a" * 32, command)
+
+    @patch("diagnostics.subprocess.run")
+    @patch("diagnostics.host.ctl")
+    def test_distinguishes_no_matches_from_an_unreadable_journal(self, systemctl, journal):
+        systemctl.return_value.stdout = "a" * 32 + "\n"
+        journal.return_value = subprocess.CompletedProcess([], 1, "", "")
+        diagnostics.check_native_relay_certificate_errors(self.config)
+        journal.return_value = subprocess.CompletedProcess([], 1, "", "Permission denied")
+        with self.assertRaisesRegex(settings.Error, "Cannot inspect the native service journal"):
+            diagnostics.check_native_relay_certificate_errors(self.config)
 
 
 class ReleaseTests(unittest.TestCase):
