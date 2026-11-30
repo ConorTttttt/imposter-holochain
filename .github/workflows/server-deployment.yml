@@ -19,9 +19,10 @@ on:
       network_seed:
         description: Public host-bound network seed recorded by the installer
         type: string
-      disposable_proof:
-        description: Optional public challenge and proof from the disposable installation test
-        type: string
+      disposable_install:
+        description: Build for a new runner-local Chromium HWC profile and exercise the full installed stack
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -81,7 +82,7 @@ jobs:
           node deploy/test-enrol.mjs hwc-enrolment
 
   operator-package:
-    if: github.event_name == 'workflow_dispatch' && (inputs.host_key != '' || inputs.network_seed != '')
+    if: github.event_name == 'workflow_dispatch' && (inputs.disposable_install || inputs.host_key != '' || inputs.network_seed != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -93,11 +94,6 @@ jobs:
       OPERATOR_NETWORK_SEED: ${{ inputs.network_seed }}
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - name: Check the recorded public operator inputs
-        run: |
-          [[ $RELEASE_REVISION =~ ^[0-9a-f]{40}$ ]]
-          [[ $OPERATOR_HOST_KEY =~ ^uhCAk[A-Za-z0-9_-]{48}$ ]]
-          [[ $OPERATOR_NETWORK_SEED =~ ^g1\.$OPERATOR_HOST_KEY\.[0-9a-f]{32}$ ]]
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.revision }}
@@ -124,6 +120,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ steps.pins.outputs.node_version }}
+      - uses: actions/checkout@v4
+        with:
+          path: installer-checks
+          persist-credentials: false
+      - name: Enrol a disposable runner-local Chromium host
+        if: inputs.disposable_install
+        run: |
+          test -z "$OPERATOR_HOST_KEY$OPERATOR_NETWORK_SEED"
+          bash source/release/browser-alpha/build-extension.sh hwc
+          (cd hwc && npx --no-install playwright install --with-deps chromium)
+          proof="$RUNNER_TEMP/disposable-proof.json"
+          node installer-checks/deploy/test-enrol.mjs hwc "$proof"
+          OPERATOR_HOST_KEY=$(jq -er '.proof | split(".")[0]' "$proof")
+          printf 'OPERATOR_HOST_KEY=%s\nOPERATOR_NETWORK_SEED=g1.%s.%s\n' \
+            "$OPERATOR_HOST_KEY" "$OPERATOR_HOST_KEY" "$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+      - name: Check the release build inputs
+        run: |
+          [[ $RELEASE_REVISION =~ ^[0-9a-f]{40}$ ]]
+          [[ $OPERATOR_HOST_KEY =~ ^uhCAk[A-Za-z0-9_-]{48}$ ]]
+          [[ $OPERATOR_NETWORK_SEED =~ ^g1\.$OPERATOR_HOST_KEY\.[0-9a-f]{32}$ ]]
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -161,10 +177,6 @@ jobs:
           jq -n --arg revision "$RELEASE_REVISION" --arg manifest "$manifest_sha" --arg archive "$archive_sha" \
             '{revision:$revision, manifest_sha256:$manifest, artifact_sha256:$archive}' > "$out/release-record.json"
           cat "$out/release-record.json"
-      - uses: actions/checkout@v4
-        with:
-          path: installer-checks
-          persist-credentials: false
       - name: Verify both native authorities and persistent restart on disposable Ubuntu
         working-directory: game
         run: |
@@ -174,23 +186,21 @@ jobs:
             "$GITHUB_WORKSPACE/installer-checks/ci/alpha-operator/native-smoke.py" \
             "$archive" "$RELEASE_REVISION" "$RUNNER_TEMP/distribution/native-checks.json" "$manifest_sha"
       - uses: actions/upload-artifact@v4
+        if: '!inputs.disposable_install'
         with:
           name: imposter-host-bound-operator-package
           path: ${{ runner.temp }}/distribution
           if-no-files-found: error
           retention-days: 7
       - name: Verify the installed server and live backup and restore
-        if: inputs.disposable_proof != ''
+        if: inputs.disposable_install
         env:
           IMPOSTER_DISPOSABLE_UBUNTU: '1'
-          DISPOSABLE_PROOF: ${{ inputs.disposable_proof }}
         working-directory: installer-checks
         run: |
-          proof="$RUNNER_TEMP/disposable-proof.json"
-          printf '%s\n' "$DISPOSABLE_PROOF" > "$proof"
-          bash deploy/test-hosted-server.sh "$RUNNER_TEMP/distribution" "$GITHUB_WORKSPACE/game" "$proof"
+          bash deploy/test-hosted-server.sh "$RUNNER_TEMP/distribution" "$GITHUB_WORKSPACE/game" "$RUNNER_TEMP/disposable-proof.json"
       - name: Installed server diagnostics
-        if: failure() && inputs.disposable_proof != ''
+        if: failure() && inputs.disposable_install
         run: |
           sudo systemctl list-units 'imposter-hosted-test-*' --all --no-pager
           for role in gateway native relay proxy kitsune; do
