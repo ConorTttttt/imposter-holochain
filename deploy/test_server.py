@@ -159,9 +159,17 @@ class ReleaseTests(unittest.TestCase):
             subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
             public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])[-32:]
             sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-inkey", key, "-rawin", "-in", message])
-            agent = "u" + urlsafe_b64encode(bytes.fromhex("842024") + public + b"abcd").decode()
+            parts = hashlib.blake2b(public, digest_size=16).digest()
+            location = 0
+            for index in range(0, 16, 4):
+                location ^= int.from_bytes(parts[index:index + 4], "big")
+            agent_bytes = bytes.fromhex("842024") + public + location.to_bytes(4, "big")
+            agent = "u" + urlsafe_b64encode(agent_bytes).decode()
             proof = agent + "." + b64encode(sig).decode()
             self.assertEqual(releases.verify_host_proof(proof, origin, nonce), agent)
+            tampered = "u" + urlsafe_b64encode(agent_bytes[:-1] + bytes([agent_bytes[-1] ^ 1])).decode()
+            with self.assertRaises(settings.Error):
+                releases.verify_host_proof(tampered + "." + b64encode(sig).decode(), origin, nonce)
             with self.assertRaises(settings.Error):
                 releases.verify_host_proof(proof, origin, "11" * 32)
             with self.assertRaises(settings.Error):

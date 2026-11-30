@@ -301,6 +301,11 @@ def verify_host_proof(proof, origin, nonce):
         raw = b64decode(agent[1:], altchars=b"-_", validate=True)
         signature = b64decode(encoded, validate=True)
         check(len(raw) == 39 and raw[:3] == b"\x84\x20\x24" and len(signature) == 64, "Malformed HWC proof")
+        # HoloHash folds the 16-byte BLAKE2b digest of the key into its DHT location.
+        location_hash = hashlib.blake2b(raw[3:35], digest_size=16).digest()
+        location = bytes(a ^ b ^ c ^ d for a, b, c, d in zip(
+            location_hash[:4], location_hash[4:8], location_hash[8:12], location_hash[12:]))
+        check(raw[35:] == location, "Invalid HWC public key location bytes")
     except (ValueError, binascii.Error):
         raise Error("Copy the full public identity proof from the approved HWC setup page") from None
     with tempfile.TemporaryDirectory(prefix="imposter-proof-") as scratch:
