@@ -158,6 +158,18 @@ jobs:
           jq -n --arg revision "$RELEASE_REVISION" --arg manifest "$manifest_sha" --arg archive "$archive_sha" \
             '{revision:$revision, manifest_sha256:$manifest, artifact_sha256:$archive}' > "$out/release-record.json"
           cat "$out/release-record.json"
+      - uses: actions/checkout@v4
+        with:
+          path: installer-checks
+          persist-credentials: false
+      - name: Verify both native authorities and persistent restart on disposable Ubuntu
+        working-directory: game
+        run: |
+          archive="$RUNNER_TEMP/operator-release"
+          manifest_sha=$(jq -er .manifest_sha256 "$RUNNER_TEMP/distribution/release-record.json")
+          nix develop --no-write-lock-file --command python3 \
+            "$GITHUB_WORKSPACE/installer-checks/ci/alpha-operator/native-smoke.py" \
+            "$archive" "$RELEASE_REVISION" "$RUNNER_TEMP/distribution/native-checks.json" "$manifest_sha"
       - uses: actions/upload-artifact@v4
         with:
           name: imposter-host-bound-operator-package

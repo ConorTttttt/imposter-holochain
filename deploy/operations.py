@@ -238,7 +238,11 @@ def initialize_native(base, config, selected):
     host.own_dir(native, 0o700, host.service_user(config))
     releases.switch_link(binding, Path(native.name))
     with (base / "config/secrets/native").open("rb") as credential:
-        host.service(base, config, "init-native", stdin=credential, start_new_session=True)
+        try:
+            host.service(base, config, "init-native", stdin=credential, start_new_session=True)
+        except subprocess.CalledProcessError:
+            raise Error(f"Holochain could not initialize both authorities. Partial state is preserved at {native}. "
+                        "Review the native diagnostic above and rerun install to resume.") from None
     check((native / ".imposter-authority.json").is_file(), "Native authority did not record its release binding")
 
 
