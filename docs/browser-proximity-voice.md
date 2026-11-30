@@ -1,6 +1,17 @@
 # Authenticated browser proximity voice
 
-Draft implementation on `feature/browser-proximity-voice`, based on extended gameplay at `9afe05959cf4a735e5da7c64e0337da4bc422405`. It includes the previously accepted movement and chat relay from `94b0f7930344dbaab4da8deeb23c1088ba41829b`. [Draft PR](https://github.com/ConorTttttt/imposter-holochain/pull/18) · [Extended integration](https://github.com/ConorTttttt/imposter-holochain/pull/16) · [Accepted movement and chat](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46196169333)
+The accepted standalone voice implementation is `b2f8ce667ce8e0411d191a6d5ee8644184a7bb17`. Its documentation revision is `aa27011ac64a446201be4872be22bf8d070f42fd` on `feature/browser-proximity-voice`. The complete-game candidate is `8dc851efeaefe6103b6aa256749bc1aa96b48730`. [Draft voice PR](https://github.com/ConorTttttt/imposter-holochain/pull/18) · [Draft complete-game PR](https://github.com/ConorTttttt/imposter-holochain/pull/19)
+
+| Complete-game integration | Revision |
+| --- | --- |
+| Hardened gameplay baseline | `30e10d7c027f770a8e6af39df4055aa58b3a1922` |
+| Native kills and ghosts input | `8f841cabf58c6721c51908f3dc66436fae96b5e0` |
+| Map and Maintenance Network input | `22ef370090c401e9f8ef8fe05816349ffed0e626` |
+| Native sabotage input | `c3641c4de0a8a8704c2f18aa8dc3524ad4e8612f` |
+| Live map-to-voice binding | `66d5fc620c55290d9c531f3341336438907f841d` |
+| Combined installed-browser fixture | `58beee4c4a8756bd19644dc653f81d3a50ae3451` |
+
+[Complete integration contract](browser-complete-integration-contract.md)
 
 ## Controls and media
 
@@ -29,10 +40,10 @@ The voice lane bounds frames to 12 KiB, SDP to 8,192 ASCII characters with a sin
 | Playing | Full volume inside 40% of the listener's hearing radius, fading to zero at the edge. The projected wall, closed-door and airlock geometry applies desktop muffling. Native lights cap vision-derived hearing per role. |
 | Meeting | Desktop group voice. Living players cannot hear ghosts. Ghosts can hear living players and other ghosts. |
 | Ghosts | Ghost senders detach their track for living recipients. Ghost-to-ghost speech is global during a round. |
-| Vents | Voice policy suppresses local and remote vented players. Vent state is currently covered by a fixture. Activation needs the shared map's `players[].inVent` projection. |
+| Vents | The shared map's `players[].inVent` projection suppresses transmissions and playback for vented players. A native meeting clears occupancy. |
 | New Game | Only the exact new Lobby may discover or target its peers. The UI discards old RTC state and requires fresh voice and microphone consent. |
 
-Map positions use the same browser movement sample and occlusion geometry as the map. The Agent 4 handoff is `BrowserMapView.players[].position`, `players[].inVent`, and `occluded(from, to)`. The native death source is Agent 2's `get_browser_game_state(lobby).players[].dead`. That field is already consumed by the voice policy. The live kill and vent paths remain on feature branches and require combined acceptance after integration. Agent 3's native lights and door snapshots are already in the extended base. [Map mechanics](https://github.com/ConorTttttt/imposter-holochain/blob/feature/browser-map-mechanics/docs/browser-map-mechanics.md) · [Native death and ghosts](https://github.com/ConorTttttt/imposter-holochain/blob/feature/browser-kills-and-ghosts/docs/browser-kills-and-ghosts.md)
+The game page wires the production map directly to voice. Voice accepts a `BrowserMapView` sample for the selected native Lobby, RoleCommit, identity and phase. It reads the sampled positions, vent occupancy, and `occluded(from, to)` from the same effective walls and doors used for movement. Native `get_browser_game_state(lobby)` supplies life state and the sabotage projection. Voice uses the desktop hearing and wall attenuation constants and the shared role-based lights caps. [Map mechanics](browser-map-mechanics.md) · [Native death and ghosts](browser-kills-and-ghosts.md)
 
 ## Privacy and revocation
 
@@ -44,16 +55,19 @@ Gateway revocation blocks admission and new signalling. The next admission check
 
 ## Ubuntu deployment and NAT
 
-For an isolated Ubuntu candidate, follow the extended release instructions with a dedicated frontend origin, gateway identity and DB, authority directory, installed browser profiles and loopback ports. Build and verify the feature package at its exact Git revision. Run its bundled `backend/movement-relay.mjs` using the pinned Node version. Keep the existing Caddy WebSocket route and native authority signing grant. [Extended deployment guide](browser-extended-release.md)
+For an isolated Ubuntu candidate, build the exact complete-game revision with a dedicated HTTPS frontend, gateway identity and session database, native authority directory, and installed browser profiles. Run its bundled `backend/movement-relay.mjs` with the pinned Node version. Keep the Caddy route to the existing authenticated `/gameplay-movement` endpoint and forward the `imposter-voice-v1` WebSocket subprotocol. [Complete Ubuntu release guide](browser-complete-release.md)
 
 ```sh
-node /srv/imposter-voice/backend/movement-relay.mjs \
-  https://voice.example.org 8093 33665 /var/lib/imposter-voice/sessions.sqlite
+node /srv/imposter-complete/backend/movement-relay.mjs \
+  https://game.example.org 8095 33675 /var/lib/imposter-complete/sessions.sqlite
 ```
 
-Direct ICE is the default. Set `IMPOSTER_VOICE_STUN` to a comma-separated list of operator-approved `stun:` or `stuns:` URLs to add server-reflexive candidates. Configure `IMPOSTER_VOICE_TURN` with `turn:` or `turns:` URLs and put `IMPOSTER_VOICE_TURN_SECRET` in a protected relay service environment file to enable optional TURN. Coturn should use `use-auth-secret`, a matching `static-auth-secret` and a configured `realm`. Expose its configured listener and UDP relay port range. Configure the external address when coturn sits behind NAT, and use a valid certificate for TURNS. Keep the shared secret outside the static site and release archives.
+1. Start with direct ICE. Set `IMPOSTER_VOICE_STUN` to a comma-separated list of approved `stun:` or `stuns:` URLs if clients need server-reflexive candidates. Leave the variable unset to omit external STUN.
+2. For optional TURN, install coturn on the Ubuntu TURN host with `sudo apt-get install coturn`. Use the bundle's `config/coturn.conf.example` to prepare `/etc/turnserver.conf`. Set the public realm and enable `use-auth-secret`. Generate a random shared secret with `openssl rand -hex 32` in a private session. Set `static-auth-secret` in coturn and the same value as `IMPOSTER_VOICE_TURN_SECRET` in the relay service's private environment file. Restrict both files to the accounts that need them and keep the secret outside the static site, shell history, and release archives.
+3. Configure UDP and TCP listeners on `3478` and open that port for both transports. Configure `min-port=49160` and `max-port=49200` as in the example, or choose a larger range for the expected concurrent allocations. Open and forward the configured UDP relay range. Behind NAT, set the internal listener and relay addresses to the private interface and configure `external-ip=PUBLIC_IP/PRIVATE_IP`. Preserve relay port numbers through the NAT mapping.
+4. Set `IMPOSTER_VOICE_TURN=turn:turn.example.org:3478?transport=udp,turn:turn.example.org:3478?transport=tcp` in the relay environment. For TURNS, install a trusted certificate and private key readable by coturn, configure `cert`, `pkey` and `tls-listening-port=5349`, allow TCP on that port, and advertise `turns:turn.example.org:5349?transport=tcp`. Enable and start the configured coturn service with `sudo systemctl enable --now coturn` on a dedicated TURN host, or restart that service after updating an existing candidate configuration. Restart the candidate movement relay to read its TURN settings.
 
-The relay issues one-hour coturn HMAC credentials only after successful voice admission. A socket with TURN credentials reconnects ten minutes before expiry to obtain fresh credentials. Coturn allocations and issued credentials have independent lifetimes. For an isolated forced-TURN check, set `IMPOSTER_VOICE_ICE_POLICY=relay` on that relay. Public TURN infrastructure is optional for direct-media acceptance.
+The relay issues one-hour coturn HMAC credentials after successful native seat admission. A socket with TURN credentials reconnects ten minutes before expiry for fresh credentials. Coturn allocations and issued credentials have independent lifetimes.
 
 For browser-side diagnostics, run this in the game page's developer console while voice is enabled. It reports RTP counts, candidate types, waveform levels and connection state.
 
@@ -62,6 +76,8 @@ window.dispatchEvent(new CustomEvent("imposter:voice-diagnostics", {
   detail: result => console.log(result),
 }));
 ```
+
+Join the same native Lobby in installed Chromium and Firefox profiles, enable voice, and opt in to both microphones. Sample diagnostics twice during speech. For direct ICE, look for selected non-relay candidate types, rising audio RTP counters in both directions and a received waveform. To test TURN, set `IMPOSTER_VOICE_ICE_POLICY=relay` on the candidate relay, restart it and confirm both selected candidate types are `relay` while audio RTP and waveform checks still pass. Remove the override and restart the relay to return to direct-first service. Repeat from separate networks to validate the actual firewall and NAT paths. Published evidence should contain only aggregate waveform levels, candidate types, counters and timing.
 
 ## Evidence and performance
 
@@ -78,6 +94,19 @@ The three-player run passed microphone opt-in, mute, deafen, push-to-talk, and t
 
 The hosted fixture uses a generated Chromium tone, the Firefox synthetic capture device, a private PulseAudio null sink, and disposable loopback coturn. Firefox needs the audio socket in GeckoDriver's environment before launch. Loopback ICE and UDP/TCP TURN allow forced media on the single-host runner. Those adjustments are scoped to fixture runs.
 
-The 71 local UI tests include signalling bounds, recipient and session binding, cross-Lobby rejection, revocation and phase-policy coverage. Additional local mixed-browser tests played actual audio through the production voice controls against a native-membership fixture. They verified distance attenuation, shared wall muffling, lights-out range, vent muting, ghost meeting rules and results audio. Native kill and vent acceptance still requires the combined integration branches.
+The complete-game matrix passed on `8dc851efeaefe6103b6aa256749bc1aa96b48730`. The combined four-player fixture used actual installed Chromium and Firefox HWC profiles plus a separate replacement profile. It verified decoded live audio near another player, quiet playback after separation, the lights-out range, vent entry and exit, native death on every client, living-to-ghost audio, quiet living playback from a ghost, results group audio and a replacement Lobby with fresh consent. Native lockdown collision, reopening, body reporting, native meetings and ejection also passed in the same scenario. [Combined job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141546109099)
 
-The mesh uses `n − 1` connections per player and `n(n − 1)/2` total. Each active sender can upload a separate Opus stream per peer. In a local three-Chromium run, the renderer main thread spent 5.4–5.8 ms executing tasks over a four-second live-audio sample and 5.4–7.7 ms over a muted sample. Whole-browser CPU overhead remains unmeasured.
+The complete revision also passed three-player direct ICE and all six four-player forced-TURN pairs. The direct suite repeated microphone opt-in, mute, deafen, push-to-talk, actual relay and both browser process restarts, gateway revocation and readmission, replacement guest, cross-Lobby isolation and results voice. [Direct and recovery job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141546109128) · [Forced TURN job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141546109164) · [Release evidence](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141551755107)
+
+| Complete-game hosted measurement | Three players, direct ICE | Four players, forced TURN |
+| --- | --- | --- |
+| Connection establishment | 13–90 ms | 119–181 ms |
+| RTP audio payload upload per profile | 65–98 kbit/s | 99–130 kbit/s |
+| RTP audio payload download per profile | 65–129 kbit/s | 98–193 kbit/s |
+| Decoded waveform RMS across profiles | 0.215–0.222 | 0.216–0.220 |
+
+Direct media recovered in 1.99 s after the relay restart, 1.51 s after refresh, and 3.44 s after gateway readmission. The Chromium and Firefox process restart checks took 7.20 and 10.58 s, respectively, including profile and gateway readiness. Those restart samples were longer than the original 3.75 and 5.82 s samples. Both runs had comparable RTP payload rates. [Direct telemetry](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/artifacts/15335744617) · [TURN telemetry](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/artifacts/15336730382)
+
+The 74 UI tests on the pinned Node 22.22.0 runtime cover signalling bounds, recipient and session binding, cross-Lobby rejection, revocation and phase policy, including ghost-to-ghost voice. The local mixed-browser native-membership fixture also measured real audio for wall attenuation, lights, vents, ghost meeting rules and results. In the combined four-player game, the impostor's ejection ends the round immediately and switches the voice group to results. The ghost-to-ghost playing policy is covered by the isolated policy tests.
+
+The mesh uses `n − 1` connections per player and `n(n − 1)/2` total. Each active sender can upload a separate Opus stream per peer. The hosted rates above are RTP payload bandwidth on a single machine. In a local three-Chromium run, the renderer main thread spent 5.4–5.8 ms executing tasks over a four-second live-audio sample and 5.4–7.7 ms over a muted sample. Whole-browser CPU and memory, total network traffic and separate-network performance remain unmeasured.

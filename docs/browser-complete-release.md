@@ -89,7 +89,7 @@ Caddy serves the candidate's static snapshot and proxies `/gameplay-movement` fo
 
 Direct WebRTC is the default. Use `config/voice.env.example` for the relay service's private environment. Set `IMPOSTER_VOICE_STUN` to approved STUN URLs when clients need public address discovery. Use `config/coturn.conf.example` for an optional coturn instance. Run coturn with `use-auth-secret`, set the same generated secret in the private coturn configuration and `IMPOSTER_VOICE_TURN_SECRET` for the relay, and configure `IMPOSTER_VOICE_TURN` with the deployed addresses. Allow the configured listener and UDP media port range through the firewall. If coturn is behind NAT, configure its external address. TURNS requires a trusted certificate for the service name. Keep both copies of the secret outside the release and static root.
 
-The relay issues short-lived TURN credentials after authenticated native seat admission. Use `IMPOSTER_VOICE_ICE_POLICY=relay` only for the dedicated forced-TURN check. Confirm selected relay candidates during that check and remove the override for normal direct-first ICE. Use the browser's voice diagnostics event to check decoded audio and candidate types. [Voice controls and diagnostics](browser-proximity-voice.md)
+The relay issues one-hour TURN credentials after authenticated native seat admission. Use `IMPOSTER_VOICE_ICE_POLICY=relay` only for the dedicated forced-TURN check. Confirm selected relay candidates, increasing RTP packet counts and decoded waveform in both browsers, then remove the override for normal direct-first ICE. [Ubuntu coturn setup and direct and forced-relay diagnostics](browser-proximity-voice.md#ubuntu-deployment-and-nat)
 
 ## Private acceptance
 
