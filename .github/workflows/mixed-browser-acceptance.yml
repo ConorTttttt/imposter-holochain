@@ -2,10 +2,11 @@ name: Unified Chromium and Firefox gameplay
 
 on:
   push:
-    branches: [integration/browser-unified-gameplay]
+    branches: [integration/browser-unified-gameplay, feature/browser-sabotage, integration/browser-extended-gameplay]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
+      - 'ci/sabotage/**'
       - 'ui/**'
       - 'ci/installed-role/browser-demo.patch'
       - 'compatibility/hwc-imposter-compatibility/**'
@@ -23,9 +24,10 @@ concurrency:
 jobs:
   cloud-fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+      GAMEPLAY_GATEWAY: ${{ contains(fromJSON('["refs/heads/feature/browser-sabotage","refs/heads/integration/browser-extended-gameplay"]'), github.ref) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,13 +132,48 @@ jobs:
           name: mixed-browser-extension-packages
           path: ${{ runner.temp }}/mixed-extension-packages/
           if-no-files-found: error
+      - uses: actions/checkout@v4
+        if: env.GAMEPLAY_GATEWAY == 'true'
+        with:
+          repository: Holo-Host/h2hc-linker
+          ref: cab242d32c988fe5e4e9fd06ebc82ed043541aa2
+          path: sabotage-gateway
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.GAMEPLAY_GATEWAY == 'true'
+        with:
+          toolchain: '1.96.1'
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        if: env.GAMEPLAY_GATEWAY == 'true'
+        with:
+          workspaces: ${{ runner.temp }}/sabotage-gateway
+          key: browser-sabotage-h2hc
+          cache-targets: false
+      - name: Build and test the gameplay gateway from pinned source
+        if: env.GAMEPLAY_GATEWAY == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev pkg-config build-essential
+          mkdir -p "$RUNNER_TEMP/sabotage-gateway"
+          cp -a sabotage-gateway/. "$RUNNER_TEMP/sabotage-gateway/"
+          bash ci/sabotage/build-gameplay-gateway.sh "$RUNNER_TEMP/sabotage-gateway" "$RUNNER_TEMP/gameplay-gateway-candidate"
+      - uses: actions/upload-artifact@v4
+        if: env.GAMEPLAY_GATEWAY == 'true'
+        with:
+          name: browser-gameplay-gateway-candidate
+          path: ${{ runner.temp }}/gameplay-gateway-candidate/
+          if-no-files-found: error
       - name: Compile the patched Holochain 0.7 zomes
         run: |
           git -C game worktree add --detach "$RUNNER_TEMP/unified-native" HEAD
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-repeatable.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-unified.patch"
+          git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-sabotage.patch"
           cd "$RUNNER_TEMP/unified-native"
           nix develop --no-write-lock-file --command cargo check --locked -p game -p game_integrity --target wasm32-unknown-unknown
+          nix develop --no-write-lock-file --command cargo test --locked -p game -p game_integrity -p imposter-core
       - name: Run native Zome authorization regressions
         working-directory: game
         run: nix develop --no-write-lock-file --command cargo test --locked -p imposter-core
@@ -159,9 +196,13 @@ jobs:
           driver=$!
           trap 'kill "$driver" 2>/dev/null || true' EXIT
           curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
+          options=()
+          if [[ "$GAMEPLAY_GATEWAY" == true ]]; then
+            options+=(--sabotage-gateway "$RUNNER_TEMP/gameplay-gateway-candidate/h2hc-linker-linux-x86_64")
+          fi
           python3 ci/alpha-operator/mixed-browser-run.py fixture --game game --hwc hwc --firefox firefox \
             --gateway gateway-artifact/role-gateway/h2hc-linker-linux-x86_64 \
-            --candidate "$RUNNER_TEMP/unified-release" --caddy "$RUNNER_TEMP/caddy" --report "$RUNNER_TEMP/mixed-browser-evidence.json"
+            --candidate "$RUNNER_TEMP/unified-release" --caddy "$RUNNER_TEMP/caddy" --report "$RUNNER_TEMP/mixed-browser-evidence.json" "${options[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: unified-browser-release-fixture

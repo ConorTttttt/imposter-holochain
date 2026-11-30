@@ -240,7 +240,10 @@ async function allow(config, method, agent, host = false) {
   const admin = readFileSync(config.fixtureSecret, 'utf8').trim();
   requireCheck(/^[0-9a-f]{64}$/.test(admin));
   const body = {agent_pubkey: agent};
-  if (method === 'POST') body.capabilities = gatewayCapabilities(host);
+  if (method === 'POST') {
+    body.capabilities = gatewayCapabilities(host);
+    if (!host && config.sabotageFixture) body.capabilities.push('game_sabotage_request');
+  }
   const response = await fetch('http://127.0.0.1:8090/admin/agents', {
     method, redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: {Authorization: 'Bearer ' + admin, 'content-type': 'application/json'},
@@ -503,7 +506,10 @@ async function main(config, command) {
     });
   }
   if (command === 'round') {
-    await acceptRepeatableBrowserLobbies({
+    const accept = config.sabotageFixture
+      ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
+      : acceptRepeatableBrowserLobbies;
+    await accept({
       agents, browsers, dna: config.dna, step, until,
       interruptRelay: fixture ? async observeOutage => {
         await stopFixtureRelay();
@@ -538,7 +544,7 @@ async function main(config, command) {
     });
   }
   report.status = command === 'round'
-    ? fixture ? 'REPEATABLE_ROUNDS_VERIFIED' : 'ROUND_VERIFIED'
+    ? config.sabotageFixture ? 'SABOTAGE_ROUNDS_VERIFIED' : fixture ? 'REPEATABLE_ROUNDS_VERIFIED' : 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();
 }

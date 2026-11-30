@@ -6,7 +6,8 @@ import {openRoleStore} from './store.mjs';
 import {createInstalledNativeAuthority} from './native-authority.mjs';
 import {createRestrictedRoleService} from './trusted-receiver.mjs';
 import {publishInstalledRecipientKey} from './installed-native-enrollment.mjs';
-import {parseRoleFrame} from './wire.mjs';
+import {makeSabotageRequest,openSabotageRequest,parseRoleFrame,toRoleFrame} from './wire.mjs';
+import {validateObservedEnrollment} from './native-enrollment.mjs';
 import {encodeRoleOpening,verifyRoleOpening} from './merkle.mjs';
 import {requireCurrentRoleState} from './native-state.mjs';
 
@@ -39,7 +40,7 @@ export function createInstalledHwcRoleRuntime({
     throw Error('HWC background-only role dependencies missing');
   const storePromise=openRoleStore();
   const services=new Map(), booting=new Map();
-  const acceptedReceipts=new Map();
+  const acceptedReceipts=new Map(), sabotageWrites=new Map();
   const exactly=(v,type)=> {
     const b=bytes(v);
     if(!b || b.length!==39 || !eq(canonicalHash(b,type),b))
@@ -278,6 +279,7 @@ export function createInstalledHwcRoleRuntime({
     const packet=parseRoleFrame(json);
     const cell=await installed(packet.dna,packet.recipient);
     const h=await checked(cell,forwardedLease);
+    if(packet.operation==='sabotage_request_v1')return receiveSabotage(h,packet);
     const before=h.session.leaseId();
     const outcome=await h.service.receiveFromSocket(json);
     const after=await h.session.refresh();
@@ -328,8 +330,91 @@ export function createInstalledHwcRoleRuntime({
     await held.session.refresh();
     return role;
   }
+  async function currentBrowserRound(held, round) {
+    const {cell,store,native,session}=held;
+    await session.refresh();
+    const selected=await store.getSelectedBrowserLobby(cell.dna,cell.agent);
+    const view=await native.readCurrentGame(cell);
+    const game=requireCurrentRoleState(view,cell);
+    if(view.phase!=='playing'||!eq(selected,held.lobby)||!eq(selected,game.lobby.action)||
+       round && (!eq(exactly(round.lobby,'action'),selected)||
+                 !eq(exactly(round.role_commit,'action'),game.commit.action)))
+      throw Error('selected sabotage round changed');
+    await session.refresh();
+    return game;
+  }
+  async function withSabotageWrite(held,operation) {
+    const id=cellKey(held.cell);
+    const previous=sabotageWrites.get(id);
+    const work=(previous??Promise.resolve()).catch(()=>{}).then(async()=>{
+      await held.session.refresh();
+      return operation();
+    });
+    sabotageWrites.set(id,work);
+    try { return await work; }
+    finally { if(sabotageWrites.get(id)===work)sabotageWrites.delete(id); }
+  }
+  async function sabotageNative(held,fn,payload) {
+    const {cell,session}=held;
+    await session.refresh();
+    return nativeZomeCall({contextId:cell.contextId,cellId:[cell.dna,cell.agent],
+      zome:'game',fn,payload,provenance:cell.agent});
+  }
+  async function receiveSabotage(held,packet) {
+    const {cell,store}=held;
+    return withSabotageWrite(held,async()=>{
+      const game=await currentBrowserRound(held);
+      const key=await store.getCell(cell.dna,cell.agent);
+      if(key?.privateKey?.extractable!==false)throw Error('local sabotage key unavailable');
+      const input=await openSabotageRequest(packet,{cellKey:key,game});
+      await store.reserveGameplay({dna:cell.dna,recipient:cell.agent,sender:packet.sender,
+        commit:packet.commit,messageId:packet.messageId},packet.signature);
+      const selected=await store.getSelectedBrowserLobby(cell.dna,cell.agent);
+      const currentKey=await store.getCell(cell.dna,cell.agent);
+      if(!eq(selected,input.round.lobby)||currentKey?.epoch!==packet.keyEpoch||
+         !eq(currentKey?.keyId,packet.keyId))throw Error('sabotage round or recipient key changed');
+      const result=await sabotageNative(held,'apply_browser_sabotage',input);
+      return {sabotageApplied:true,action:exactly(result,'action')};
+    });
+  }
+  async function browserSabotage(contextId, request, payload) {
+    const context=await contextManager.getContext(contextId);
+    if(!context?.enabled||context.dnas?.length!==1||!payload?.round)
+      throw Error('selected installed sabotage cell unavailable');
+    const cell=await installed(context.dnas[0].hash,context.agentPubKey);
+    if(cell.contextId!==contextId)throw Error('wrong installed sabotage context');
+    const held=await checked(cell);
+    const game=await currentBrowserRound(held,payload.round);
+    const seat=game.commit.seats.findIndex(agent=>eq(agent,cell.agent));
+    if(seat<0)throw Error('sabotage requires a committed seat');
+    const round={lobby:game.lobby.action,role_commit:game.commit.action};
+    if(request==='repair_browser_sabotage') {
+      const start=exactly(payload.start,'action');
+      if(!Number.isInteger(payload.panel)||payload.panel<0||payload.panel>2)throw Error('invalid repair panel');
+      await withSabotageWrite(held,()=>sabotageNative(held,request,{round,start,panel:payload.panel}));
+      return {applied:true};
+    }
+    if(request!=='request_browser_sabotage'||await readOwnRole(contextId,round.lobby)!==1)
+      throw Error('verified impostor required');
+    if(eq(cell.agent,game.lobby.host)) {
+      const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)));
+      await withSabotageWrite(held,()=>sabotageNative(held,'start_local_browser_sabotage',
+        {round,action:payload.action,nonce}));
+      return {applied:true};
+    }
+    const host=game.lobby.host;
+    const {attestation}=await validateObservedEnrollment(await held.native.readKeyEnrollment(cell,host),
+      {dna:cell.dna,recipient:host});
+    await held.store.pinTrustedRecipient(cell.dna,host,attestation);
+    const frame=await makeSabotageRequest({dna:cell.dna,lobby:round.lobby,sender:cell.agent,recipient:host,
+      commit:round.role_commit,seat,attestation,action:payload.action,
+      sign:(pub,data)=>held.signer.signByPubKey(pub,data)});
+    await held.session.sendRoleFrame(toRoleFrame(frame));
+    return {sent:true};
+  }
   return Object.freeze({
-    pinLobbyFromNativeRecord,receiveSocketFrame,pulse,invalidate,readOwnRole,selectedBrowserLobby,authorizeBrowserWrite,
+    pinLobbyFromNativeRecord,receiveSocketFrame,pulse,invalidate,readOwnRole,selectedBrowserLobby,
+    authorizeBrowserWrite,browserSabotage,
     // Only metadata: no role, Lair secret, X25519 private key or native executor.
     receiptCount(){return acceptedReceipts.size;},
     // CI may inspect this through its OWN service-worker debugger only.

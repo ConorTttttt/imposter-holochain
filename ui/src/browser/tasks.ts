@@ -7,6 +7,7 @@ type TaskState = {
   role: 0 | 1 | null;
   assigned: TaskDef[];
   done: number[];
+  disrupted: boolean;
   submit?: (id: number) => Promise<void>;
 };
 
@@ -41,7 +42,7 @@ export function nearbyTask(point: Point, tasks: TaskDef[], done: ReadonlySet<num
   return nearest;
 }
 
-export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement) {
+export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement, repairAtPlayer: () => boolean) {
   const use = panel.querySelector<HTMLButtonElement>("#use-console")!;
   const list = panel.querySelector<HTMLElement>("#console-tasks")!;
   const dialog = panel.querySelector<HTMLDialogElement>("#console-game")!;
@@ -62,7 +63,7 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement)
   }
 
   function open() {
-    if (!nearby || game || sending || state?.role == null) return;
+    if (!nearby || game || sending || state?.role == null || state.disrupted) return;
     const now = performance.now();
     game = nearby.scan ? scanGame(nearby.id, nearby.name, now, false) : startMiniGame(nearby.id, nearby.name, now);
     heading.textContent = game.title;
@@ -99,7 +100,7 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement)
 
   use.addEventListener("click", open);
   canvas.addEventListener("keydown", (event) => {
-    if (event.key.toLowerCase() !== "e" || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (repairAtPlayer() || event.key.toLowerCase() !== "e" || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
     open();
   });
@@ -126,14 +127,14 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement)
     },
     update(next: TaskState | null) {
       if (!next || (state && next.scope !== state.scope)) pending.clear();
-      if (next?.role !== state?.role || next?.scope !== state?.scope) {
+      if (next?.role !== state?.role || next?.scope !== state?.scope || next?.disrupted !== state?.disrupted) {
         if (dialog.open) dialog.close();
         nearby = undefined;
       }
       state = next;
     },
     tick(self: Point, walls: Wall[], now: number) {
-      const assigned = state?.role != null ? state.assigned : [];
+      const assigned = state?.role != null && !state.disrupted ? state.assigned : [];
       for (const id of state?.done ?? []) pending.delete(id);
       done = new Set([...(state?.done ?? []), ...pending]);
       nearby = assigned.length ? nearbyTask(self, assigned, done, walls) : undefined;
