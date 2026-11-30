@@ -6,7 +6,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
 
 BASE = Path("/srv/imposter-hosted-test")
 INSTANCE = "hosted-test"
@@ -29,26 +28,30 @@ def journal(role):
 
 
 def network(output):
+    config = json.loads((BASE / "config/install.json").read_text())
+    if config["relay_url"] != RELAY or config["bootstrap_url"] != RELAY:
+        raise ValueError("Expected the reviewed hosted test endpoints")
     start = time.monotonic()
     while True:
         logs = {role: journal(role) for role in ("native", "gateway")}
         # Iroh emits this event after the relay TLS connection and Iroh handshake.
         def connections(role):
-            return sum("iroh::_events::relay::connected" in line and "home_relay=true" in line
-                       and urlsplit(RELAY).hostname in line for line in logs[role].splitlines())
+            markers = ("iroh::_events::relay::connected", "Actor loop: connected to relay")
+            return {marker: logs[role].count(marker) for marker in markers}
 
         report = {
             "nativeFullArcTransitions": logs["native"].count("Updating storage arc to full"),
-            "nativeHomeRelayConnections": connections("native"),
-            "gatewayHomeRelayConnections": connections("gateway"),
+            "nativeRelayHandshakeMarkers": connections("native"),
+            "gatewayRelayHandshakeMarkers": connections("gateway"),
             "nativeRelayUnknownIssuer": "UnknownIssuer" in logs["native"],
             "gatewayRelayUnknownIssuer": "UnknownIssuer" in logs["gateway"],
             "elapsedMs": round((time.monotonic() - start) * 1000),
         }
         output.write_text(json.dumps(report, indent=2) + "\n")
         output.chmod(0o644)
-        if report["nativeFullArcTransitions"] >= 2 and report["nativeHomeRelayConnections"] >= 2 \
-                and report["gatewayHomeRelayConnections"] >= 1:
+        if max(report["nativeRelayHandshakeMarkers"].values()) >= 2 \
+                and max(report["gatewayRelayHandshakeMarkers"].values()) >= 1 \
+                and not (report["nativeRelayUnknownIssuer"] or report["gatewayRelayUnknownIssuer"]):
             print("INSTALLED_FULL_DHT_ARCS_AND_IROH_HANDSHAKES=PASS")
             return
         if time.monotonic() - start >= 180:

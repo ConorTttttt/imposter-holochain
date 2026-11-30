@@ -52,7 +52,7 @@ PY
 
   for role in native gateway; do
     sudo install -d "/etc/systemd/system/$unit-$role.service.d"
-    printf '%s\n' '[Service]' 'Environment=RUST_LOG=warn,kitsune2=debug,iroh::_events::relay::connected=debug' |
+    printf '%s\n' '[Service]' 'Environment=RUST_LOG=warn,kitsune2=debug,iroh::socket::transports::relay::actor=trace,iroh::_events::relay::connected=debug' |
       sudo tee "/etc/systemd/system/$unit-$role.service.d/90-acceptance.conf" >/dev/null
   done
 
@@ -118,10 +118,14 @@ jq --arg path "$work/firefox-extension" --arg dna "$(jq -er .game.dna_hash "$bun
   --arg host "$OPERATOR_HOST_KEY" --arg seed "$OPERATOR_NETWORK_SEED" --arg evidence "$evidence" \
   '. + {firefoxExtension:$path, dna:$dna, host:$host, seed:$seed, hwcEvidence:$evidence}' "$work/browsers.json" > "$work/round.json"
 
-sudo python3 -I "$runner" network "$evidence/network.json"
+sudo python3 -I "$runner" network "$evidence/network.json" &
+network_probe=$!
+readiness_status=0
 node ci/alpha-operator/installed-native-readiness.mjs "$GITHUB_WORKSPACE/source/ui" \
   "$(jq -er .dna "$work/round.json")" "$(jq -er .ports.native_a "$work/plan.json")" \
-  "$(jq -er .ports.native_b "$work/plan.json")" "$evidence/authorities.json"
+  "$(jq -er .ports.native_b "$work/plan.json")" "$evidence/authorities.json" || readiness_status=$?
+wait "$network_probe" || readiness_status=$?
+test "$readiness_status" = 0
 "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 > "$work/geckodriver.local.log" 2>&1 &
 driver=$!
 trap 'kill "$driver" 2>/dev/null || true' EXIT

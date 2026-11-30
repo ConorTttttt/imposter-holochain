@@ -12,7 +12,7 @@ function readInstantiationError() {
     // Discard arbitrary application errors and all URLs/paths in stack frames.
     const message = error.message === 'Failed to instantiate WASM module' ||
       (error.message.startsWith('WebAssembly.instantiate():') &&
-       /^[ A-Za-z0-9_.#()\[\]:,'"`!-]{1,280}$/.test(error.message))
+       /^[ A-Za-z0-9_.#()\[\]:=,'"`!-]{1,280}$/.test(error.message))
       ? error.message : null;
     const stack = typeof error.stack === 'string'
       ? error.stack.split('\n').slice(1).flatMap(frame =>
@@ -41,6 +41,8 @@ export async function observeHwcWorker(profile, destination) {
   let id = 0;
   const pending = new Map();
   const sessions = new Set();
+  const offscreenSessions = new Set();
+  const offscreenTargets = new Set();
   const send = (method, params = {}, sessionId) => new Promise(resolve => {
     if (socket.readyState !== WebSocket.OPEN) return resolve(null);
     const serial = ++id;
@@ -60,18 +62,26 @@ export async function observeHwcWorker(profile, destination) {
       if (event.id) {
         pending.get(event.id)?.(event.result ?? null);
         pending.delete(event.id);
-      } else if (event.method === 'Target.targetCreated') {
+      } else if (['Target.targetCreated', 'Target.targetInfoChanged'].includes(event.method)) {
         const {targetId, type, url} = event.params.targetInfo;
-        if (type !== 'worker' || !/^chrome-extension:\/\/[a-p]{32}\/offscreen\/ribosome-worker\.js(?:\?|$)/.test(url)) return;
+        if (type !== 'background_page' || !/^chrome-extension:\/\/[a-p]{32}\/offscreen\/offscreen\.html(?:\?|$)/.test(url) ||
+            offscreenTargets.has(targetId)) return;
+        offscreenTargets.add(targetId);
         const attached = await send('Target.attachToTarget', {targetId, flatten: true});
         if (!attached) return;
-        sessions.add(attached.sessionId);
+        offscreenSessions.add(attached.sessionId);
+        await send('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true,
+          filter: [{type: 'worker'}]}, attached.sessionId);
+      } else if (event.method === 'Target.attachedToTarget' && offscreenSessions.has(event.sessionId) &&
+                 event.params.targetInfo.type === 'worker') {
+        sessions.add(event.params.sessionId);
         report.attachedWorkers++;
-        await send('Runtime.enable', {}, attached.sessionId);
+        await send('Runtime.enable', {}, event.params.sessionId);
       } else if (event.method === 'Target.detachedFromTarget' && sessions.delete(event.params.sessionId)) {
         report.detachedWorkers++;
       } else if (event.method === 'Runtime.consoleAPICalled' && sessions.has(event.sessionId) &&
-                 event.params.type === 'error' && report.instantiationErrors.length < 5) {
+                 event.params.type === 'error' && report.instantiationErrors.length < 5 &&
+                 event.params.stackTrace?.callFrames.some(frame => /\/offscreen\/ribosome-worker\.js(?:\?|$)/.test(frame.url))) {
         for (const arg of event.params.args) {
           if (arg.subtype !== 'error' || !arg.objectId || !arg.description?.includes('Failed to instantiate WASM module')) continue;
           const captured = await send('Runtime.callFunctionOn', {objectId: arg.objectId,
@@ -91,7 +101,8 @@ export async function observeHwcWorker(profile, destination) {
       resolve();
     }, {once: true});
   });
-  if (socket.readyState === WebSocket.OPEN) await send('Target.setDiscoverTargets', {discover: true});
+  if (socket.readyState === WebSocket.OPEN)
+    await send('Target.setDiscoverTargets', {discover: true, filter: [{}]});
   return async () => {
     if (socket.readyState <= WebSocket.OPEN) socket.close();
     await save();
