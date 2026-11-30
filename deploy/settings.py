@@ -185,6 +185,9 @@ def check_ports(config, **options):
             sock = socket.socket(socket.AF_INET, kind)
             sockets.append(sock)
             try:
+                # Match TCP server restart behavior while still detecting a live listener.
+                if kind == socket.SOCK_STREAM:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 sock.bind((address, port))
             except OSError as error:
                 raise Error(f"{label} cannot bind {address}:{port}. {error.strerror}. Choose an unused port or local address.") from None

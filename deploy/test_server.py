@@ -39,10 +39,25 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_reject_port_collision_before_binding_other_services(self):
         with socket.socket() as occupied:
+            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
             self.config["ports"]["gateway"] = occupied.getsockname()[1]
             with self.assertRaisesRegex(settings.Error, "gateway cannot bind"):
                 settings.check_ports(self.config, proxy=False, turn=False)
+
+    def test_restore_ports_accept_recently_closed_tcp_connections(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            address = listener.getsockname()
+            with socket.create_connection(address, timeout=2) as client:
+                connection, _ = listener.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b"")
+        self.config["ports"]["gateway"] = address[1]
+        settings.check_ports(self.config, proxy=False, turn=False)
 
     def test_distinct_port_tailscale_plan(self):
         self.config.update(mode="tailscale", bind="100.110.112.114",
