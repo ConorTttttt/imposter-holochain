@@ -146,7 +146,7 @@ const controls = {
   retry: $('retry-connection'), start: $('start-round'),
 };
 const validCode = /^b1\.(?:[0-9a-f]{32}|uhCkk[A-Za-z0-9_-]{48})$/;
-let client, deployment, gateway, identity, lobby, state, poll;
+let client, deployment, gateway, identity, lobby, state, poll, endedCommit;
 let busy = false, refreshing = false, generation = 0;
 let role = null, rolePending = false, nextRoleRead = 0;
 
@@ -196,6 +196,13 @@ window.addEventListener('imposter:voice-diagnostics', async event => {
   if (typeof event.detail === 'function') event.detail(await Promise.resolve(browserVoice.diagnostics()).catch(() => null));
 });
 const browserMap = imposterBrowserMap.mountBrowserMap(browserVoice.map);
+window.addEventListener('imposter:lockdown-diagnostics', event => {
+  const {report, from, to} = event.detail ?? {};
+  if (typeof report !== 'function' || ![from?.x, from?.y, to?.x, to?.y].every(Number.isFinite)) return;
+  const view = browserMap.snapshot();
+  report(view?.lockdown ? {lobby: view.lobby, roleCommit: view.roleCommit, ...view.lockdown,
+    occluded: view.occluded(from, to)} : null);
+});
 const browserMeeting = imposterBrowserMap.mountBrowserMeetings(buttons);
 const browserChat = imposterBrowserMap.mountBrowserChat();
 
@@ -241,6 +248,7 @@ function updateGameplay(ready) {
     }
     sabotage = {
       snapshot: {...nativeSabotage, lobby: current, role_commit: hash(round.role_commit),
+        doors: nativeSabotage.doors.map(door => ({room: door.room, until_ms: Number(door.until_ms)})),
         lights: startId(nativeSabotage.lights), comms: startId(nativeSabotage.comms),
         crisis: nativeSabotage.crisis && {...nativeSabotage.crisis, start: startId(nativeSabotage.crisis.start)},
         expired_crisis: nativeSabotage.expired_crisis && {...nativeSabotage.expired_crisis,
@@ -253,12 +261,12 @@ function updateGameplay(ready) {
       },
     };
   }
-  browserVoice.update(current && sign ? {identity, dna: deployment.dna_hash, lobby: current, phase: state.phase, sign, role,
-    roleCommit: sabotage?.snapshot.role_commit ?? null,
+  const roleCommit = sabotage?.snapshot.role_commit ?? (endedCommit?.lobby === current ? endedCommit.commit : null);
+  browserVoice.update(current && sign ? {identity, dna: deployment.dna_hash, lobby: current, phase: state.phase, sign, roleCommit,
     crewVision: state.settings?.crew_vision ?? 0, impostorVision: state.settings?.impostor_vision ?? 0,
     players: state.players.map(p => ({agent:hash(p.key),name:p.name,dead:p.dead}))} : null);
   browserMap.update({authenticated: Boolean(current), state, paused,
-    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill, submitScan,
+    dna: deployment?.dna_hash, lobby: current, roleCommit, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill, submitScan,
     submit: async id => {
       if (!state.tasks.some(t => t.id === id) || await call(hwc, 'get_browser_lobby_role', action) !== 0) throw Error('Crew task unavailable.');
       return write('complete_browser_console', {lobby: action, task_id: id});
@@ -380,6 +388,7 @@ async function refresh() {
     const action = selected ? bytes(selected) : null;
     if ((action && hash(action)) !== (lobby && hash(lobby))) {
       clearRole();
+      endedCommit = null;
       state = null;
       lobby = action;
       render();
@@ -388,6 +397,15 @@ async function refresh() {
     if (version !== generation) return;
     state = snapshot;
     render();
+    if (snapshot?.phase === 'ended' && !endedCommit) {
+      // The transient sabotage projection is absent in a finished round.
+      const view = await call(hwc, 'get_authoritative_game_view', {expected_lobby: action}).catch(() => null);
+      if (version === generation && state === snapshot && view?.phase === 'ended' &&
+          view.role_commit_action && hash(view.lobby_action) === hash(action)) {
+        endedCommit = {lobby: hash(action), commit: hash(view.role_commit_action)};
+        render();
+      }
+    }
     if (state?.phase === 'playing' && state.my_seat != null) void readRole(hwc, action, version);
     if (state?.phase === 'playing' && state.is_host && (state.tasks_done >= state.task_target || state.active_meeting?.resolved?.kind === 'ejected' || state.bodies?.length || state.browser_sabotage?.expired_crisis))
       await call(hwc, 'finish_browser_round', action);
@@ -409,7 +427,7 @@ async function init(retry = false) {
   generation++;
   clearInterval(poll);
   busy = true;
-  client = identity = lobby = state = null;
+  client = identity = lobby = state = endedCommit = null;
   clearRole();
   setStatus('connecting', 'Connecting…');
   message('Connecting to the HWC extension…');
@@ -489,7 +507,7 @@ async function act(kind) {
   try {
     const record = await call(client, fn, payload);
     if (selection) {
-      lobby = state = null;
+      lobby = state = endedCommit = null;
       clearRole();
       render();
     }

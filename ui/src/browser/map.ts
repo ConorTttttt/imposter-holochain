@@ -49,6 +49,7 @@ type MapUpdate = {
   state: State | null;
   dna?: string;
   lobby?: string;
+  roleCommit?: string | null;
   sabotage?: SabotageBinding;
   identity: string | null;
   sign?: SignMovement;
@@ -63,7 +64,7 @@ type MapUpdate = {
 
 const MOVEMENT_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowleft", "arrowdown", "arrowright"]);
 
-export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void) {
+export function mountBrowserMap(onViewChange?: (sample: BrowserMapView | null) => void) {
   const panel = document.querySelector<HTMLElement>("#gameplay-map")!;
   const canvas = panel.querySelector("canvas")!;
   canvas.width = VIEW_W;
@@ -84,7 +85,7 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
   let self: Point = spawnFor(null);
   let identity: string | null = null;
   let scope: string | null = null;
-  let lastVoiceSample = 0;
+  let lastViewSample = -Infinity;
   let movement: BrowserMovement | null = null;
   let players: (Omit<Player, "key"> & { agent: string })[] = [];
   const ventButton = panel.querySelector<HTMLButtonElement>("#use-vent")!;
@@ -152,6 +153,7 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
 
   function changeVent(next?: Vent, play = true) {
     vent = next;
+    lastViewSample = -Infinity;
     if (next) {
       self = { x: next.x, y: next.y };
       airlock = { phase: "idle" };
@@ -243,7 +245,8 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
     previous = now;
     const wallTime = Date.now();
     const snapshot = selectedSabotage?.snapshot;
-    const closed = snapshot ? closedSabotageRooms(snapshot, sabotage.nativeTime(now)) : [];
+    const nativeNow = sabotage.nativeTime(now);
+    const closed = snapshot ? closedSabotageRooms(snapshot, nativeNow) : [];
     const closedDoors = DOORS.filter((door) => closed.includes(door.room)).map((door) => door.wall);
     const local = players.find((player) => player.agent === identity);
     if (!local) return;
@@ -321,9 +324,10 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
     const cameraDots = [];
     for (const player of players) {
       const isMe = player.agent === identity;
-      const p = isMe ? self : movement?.position(player.agent, now);
+      const remote = isMe ? undefined : movement?.position(player.agent, now);
+      const p = isMe ? self : player.dead && remote?.inVent ? undefined : remote;
       const participant = { agent: player.agent, dead: player.dead, position: p ? { x: p.x, y: p.y } : null,
-        inVent: isMe ? !!vent : !!(p && "inVent" in p && p.inVent) };
+        inVent: isMe ? !!vent : !!(p && remote?.inVent) };
       participants.push(participant);
       if (p && !participant.dead && !participant.inVent) cameraDots.push({ x: p.x, y: p.y, color: colorHex(player.color) });
       if (!p || (!isMe && !mapPlayerVisible({ ...self, dead: local.dead }, participant, vision, walls))) continue;
@@ -374,11 +378,17 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
     if (status.textContent !== transportStatus) status.textContent = transportStatus;
     const room = roomAt(self.x, self.y)?.name ?? "Corridor";
     if (location.textContent !== room) location.textContent = room;
-    if (view) view = { ...view, roleCommit: snapshot?.role_commit ?? null, players: participants, walls, closedDoors: [...closedDoors, ...airlockDoors], lightsOut, visionRadius: vision,
-      occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y, walls) };
-    if (view && onVoiceSample && now - lastVoiceSample >= 100) {
-      lastVoiceSample = now;
-      onVoiceSample(view);
+    if (view) {
+      const previousWalls = view.walls;
+      const geometryChanged = lightsOut !== view.lightsOut || walls.length !== previousWalls.length ||
+        walls.some((wall, i) => wall !== previousWalls[i]);
+      view = { ...view, players: participants, walls, closedDoors: [...closedDoors, ...airlockDoors],
+        lockdown: snapshot ? { sampledAt: Number(snapshot.sampled_at_ms), nativeNow, doors: snapshot.doors } : null,
+        lightsOut, visionRadius: vision, occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y, walls) };
+      if (geometryChanged || now - lastViewSample >= 100) {
+        lastViewSample = now;
+        onViewChange?.(view);
+      }
     }
     const rows = dots.map(({ keyB64, name, color, isMe }) => ({ keyB64, name, color, isMe }));
     const label = JSON.stringify(rows);
@@ -395,15 +405,24 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
 
   return {
     snapshot: () => view,
-    update({ authenticated, paused, state: latest, dna, lobby, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, submitScan, callMeeting, requestKill, toBytes }: MapUpdate) {
-      if (!authenticated || !latest || !agent || !lobby) view = null;
-      else if (view?.lobby !== lobby || view.identity !== agent || view.phase !== latest.phase || latest.phase !== "playing" || paused) {
-        view = { lobby, roleCommit: latestSabotage?.snapshot.lobby === lobby ? latestSabotage.snapshot.role_commit : null, phase: latest.phase, identity: agent, walls: WALLS, closedDoors: [], lightsOut: false, visionRadius: null,
-          players: latest.players.map((player) => ({ agent: hash(player.key), dead: player.dead, position: null, inVent: false })),
-          occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y) };
-      }
+    update({ authenticated, paused, state: latest, dna, lobby, roleCommit, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, submitScan, callMeeting, requestKill, toBytes }: MapUpdate) {
+      const binding = latestSabotage?.snapshot.lobby === lobby ? latestSabotage : undefined;
+      const commit = roleCommit ?? binding?.snapshot.role_commit ?? null;
       const usable = !paused && authenticated && dna && agent && latest && lobby &&
         latest.phase === "playing" && Number.isInteger(latest.my_seat);
+      const nextScope = usable ? JSON.stringify([dna, lobby, agent, latest.my_seat]) : null;
+      if (!authenticated || !latest || !agent || !lobby) {
+        const hadView = view !== null;
+        view = null;
+        if (hadView) onViewChange?.(null);
+      } else if (!usable || scope !== nextScope || view?.phase !== latest.phase || view.roleCommit !== commit ||
+          view.players.some(player => player.dead !== latest.players.find(row => hash(row.key) === player.agent)?.dead)) {
+        view = { lobby, roleCommit: commit, phase: latest.phase, identity: agent, walls: WALLS, closedDoors: [], lockdown: null,
+          lightsOut: false, visionRadius: null, players: latest.players.map(player => ({ agent: hash(player.key),
+            dead: player.dead, position: null, inVent: false })), occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y) };
+        lastViewSample = -Infinity;
+        onViewChange?.(usable ? null : view);
+      }
       if (!usable || !latest || !agent || !dna || !lobby) {
         if (vent) changeVent(undefined, false);
         nearVent = undefined;
@@ -425,7 +444,7 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
         pendingKill = null;
         return;
       }
-      const nextScope = JSON.stringify([dna, lobby, agent, latest.my_seat]);
+      if (!nextScope) return;
       if (scope !== nextScope) {
         movement?.stop();
         if (vent) changeVent(undefined, false);
@@ -446,7 +465,7 @@ export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void
       identity = agent;
       state = latest;
       verifiedRole = role;
-      selectedSabotage = lobby && latestSabotage?.snapshot.lobby === lobby ? latestSabotage : null;
+      selectedSabotage = binding ?? null;
       sabotage.update(selectedSabotage, true, role);
       contactMeeting = callMeeting;
       sendKill = requestKill;

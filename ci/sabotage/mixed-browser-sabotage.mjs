@@ -87,8 +87,70 @@ export async function observeLockdown(browser, label) {
   });
   return () => browser.evaluate(name => {
     const point = window.gameplayObservedPoints[name];
-    return point && {x: point[0], y: point[1] + 27.5, closed: window.sabotageDoorDrawn};
+    let projection = null;
+    window.dispatchEvent(new CustomEvent('imposter:lockdown-diagnostics', {detail: {
+      from: {x: 1200, y: 273}, to: {x: 1200, y: 315}, report: sample => { projection = sample; },
+    }}));
+    return point && {x: point[0], y: point[1] + 27.5, closed: window.sabotageDoorDrawn, projection};
   }, label);
+}
+
+export async function checkLockdown({prefix, step, until, browser, label, approach, activate, state, every, round}) {
+  const checkpoint = (name, check) => step(`${prefix}_${name}`, check);
+  const observe = await checkpoint('PLAYER_AT_DOOR', async () => {
+    await approach();
+    const sample = await observeLockdown(browser, label);
+    await until(async () => (await sample())?.closed === false);
+    return sample;
+  });
+  const liveDoor = view => view.browser_sabotage?.doors.find(door => door.room === 0);
+  const activated = await checkpoint('NATIVE_ACTIVATION', async () => {
+    await activate();
+    return until(async () => {
+      const view = await state();
+      return liveDoor(view) && view.browser_sabotage;
+    }, 8000);
+  });
+  const deadline = Number(activated.doors.find(door => door.room === 0).until_ms);
+  const cooldown = Number(activated.doors_ready_at_ms);
+  await checkpoint('NATIVE_DEADLINE', async () => {
+    assert.equal(hash(activated.lobby), round.lobby);
+    assert.equal(hash(activated.role_commit), round.commit);
+    const remaining = deadline - Number(activated.sampled_at_ms);
+    assert(remaining > 0 && remaining <= 10000, 'The native sample must be inside the ten-second closure');
+    assert.equal(cooldown - deadline, 30000);
+    console.log(`${prefix}_NATIVE_REMAINING_MS=${remaining}`);
+  });
+  const seen = await checkpoint('BROWSER_EXACT_START', () => until(async () => {
+    const sample = await observe();
+    const projection = sample?.projection;
+    return projection?.lobby === round.lobby && projection.roleCommit === round.commit &&
+      projection.doors.some(door => door.room === 0 && Number(door.until_ms) === deadline) && sample;
+  }, 8000));
+  const remaining = deadline - seen.projection.nativeNow;
+  console.log(`${prefix}_BROWSER_REMAINING_MS=${Math.round(remaining)}`);
+  await checkpoint('CLOSED_DOOR_PAINTED', async () => assert.equal(seen.closed, true));
+  await checkpoint('CLOSED_GEOMETRY_OCCLUDES', async () => assert.equal(seen.projection.occluded, true));
+  await checkpoint('LIVING_PLAYER_BLOCKED', async () => {
+    await browser.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
+    await browser.holdKey('s', 450);
+    const blocked = await observe();
+    assert(blocked?.closed && blocked.y >= 284 && blocked.y <= 290 && Math.abs(blocked.x - 1200) <= 8,
+      'The living player must stop at the still-closed bridge door');
+  });
+  await checkpoint('NATIVE_DEADLINE_EXPIRED', () => every(({browser_sabotage: snapshot}) =>
+    snapshot?.doors.length === 0 && Number(snapshot.sampled_at_ms) >= deadline &&
+    Number(snapshot.doors_ready_at_ms) === cooldown, 15000));
+  const opened = await checkpoint('OPEN_DOOR_PAINTED', () => until(async () => {
+    const sample = await observe();
+    return sample?.closed === false && sample.projection?.nativeNow >= deadline && sample;
+  }, 8000));
+  await checkpoint('OPEN_GEOMETRY_CLEARS', async () => assert.equal(opened.projection.occluded, false));
+  await checkpoint('LIVING_PLAYER_TRAVERSES', async () => {
+    await browser.holdKey('s', 450);
+    const crossed = await observe();
+    assert(crossed?.closed === false && crossed.y > 312, 'The living player must cross the reopened bridge door');
+  });
 }
 
 export async function acceptBrowserSabotage({agents, browsers, step, until, reconnect}) {
@@ -296,35 +358,10 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
   });
 
   await step('SABOTAGE_LOCKDOWN_COLLISION_AND_REOPEN', async () => {
-    await walk(host, names[0], until, [[0, 1200], [1, 273]]);
-    const observeDoor = await observeLockdown(host, names[0]);
-    await until(async () => (await observeDoor())?.closed === false);
-    await uiRequest(round, 'Lock room', 0);
-    const lockdown = await step('SABOTAGE_LOCKDOWN_NATIVE_AND_PAINTED', async () => {
-      // The host can observe the short-lived write locally. Waiting for every DHT
-      // replica before pressing a key can consume the collision window.
-      const timing = await until(async () => {
-        const snapshot = (await state(0, round.lobby)).browser_sabotage;
-        const active = snapshot?.doors.find(door => door.room === 0);
-        return active && {deadline: active.until_ms, nextUse: snapshot.doors_ready_at_ms};
-      }, 8000);
-      await until(async () => (await observeDoor())?.closed === true, 8000);
-      return timing;
-    });
-    await step('SABOTAGE_LOCKDOWN_LIVING_AVATAR_BLOCKED', async () => {
-      await host.evaluate(() => document.querySelector('#gameplay-map canvas').focus());
-      await host.holdKey('s', 450);
-      const collision = await observeDoor();
-      assert.ok(collision?.closed && collision.y >= 284 && collision.y <= 290 && Math.abs(collision.x - 1200) <= 8);
-    });
-    await step('SABOTAGE_LOCKDOWN_DEADLINE_REOPENS_PASSAGE', async () => {
-      await every(round.lobby, ({browser_sabotage: snapshot}) => !snapshot.doors.length &&
-        Number(snapshot.sampled_at_ms) >= Number(lockdown.deadline) &&
-        snapshot.doors_ready_at_ms === lockdown.nextUse, 15000);
-      await until(async () => (await observeDoor())?.closed === false, 8000);
-      await host.holdKey('s', 450);
-      const reopened = await observeDoor();
-      assert.ok(reopened?.closed === false && reopened.y > 312);
+    await checkLockdown({prefix: 'SABOTAGE_LOCKDOWN', step, until, browser: host, label: names[0], round,
+      approach: () => walk(host, names[0], until, [[0, 1200], [1, 273]]),
+      activate: () => uiRequest(round, 'Lock room', 0), state: () => state(0, round.lobby),
+      every: (check, timeout) => every(round.lobby, check, timeout),
     });
   });
 

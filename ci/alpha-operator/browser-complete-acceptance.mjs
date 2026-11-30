@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {callEmergencyMeeting, completeEngineTask, prepareMovement, walk} from './gameplay-checks.mjs';
-import {denied, hash, native, observeLockdown, raw, tap} from '../sabotage/mixed-browser-sabotage.mjs';
+import {checkLockdown, denied, hash, native, raw, tap} from '../sabotage/mixed-browser-sabotage.mjs';
 
 const names = ['Map Host', 'Map Chrome', 'Map Chrome B', 'Map Firefox', 'Map Replacement'];
 const spawns = [[1200, 200], [1120, 170], [1280, 170], [1060, 230]];
@@ -96,7 +96,7 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
   async function start(round) {
     const commit = await pageAction(0, 'start-round', 'start');
     const views = await everybody(round, view => view.phase === 'playing' && view.result == null &&
-      view.tasks.length === 1 && view.task_target === 3 &&
+      view.tasks.length === 6 && view.task_target === 18 &&
       view.role_reveals.length === 0 && view.players.every(row => row.role == null) &&
       hash(view.browser_sabotage.lobby) === round.lobby && hash(view.browser_sabotage.role_commit) === commit);
     const seats = views[0].players.map(row => hash(row.key));
@@ -184,7 +184,10 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     await Promise.all(browsers.map(browser => until(() => browser.evaluate(() =>
       window.holochain?.isWebConductor === true && document.getElementById('connection-state').dataset.status === 'ready'))));
     await Promise.all(browsers.map((browser, index) => prepareMovement(browser, names[index])));
-    await host.evaluate(() => { document.getElementById('player-count').value = '4'; });
+    await host.evaluate(() => {
+      document.getElementById('player-count').value = '4';
+      document.getElementById('task-count').value = '6';
+    });
   });
 
   const lobby = await step('COMPLETE_FIRST_FOUR_NATIVE_SEATS', () => openLobby(firstSeats));
@@ -241,24 +244,11 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
   });
 
   await step('COMPLETE_NATIVE_LOCKDOWN_COLLIDES_AND_REOPENS', async () => {
-    await move(reporter, [[0, 1200], [1, 273]]);
-    const browser = browsers[reporter];
-    const door = await observeLockdown(browser, names[reporter]);
-    await until(async () => (await door())?.closed === false);
-    await sabotage(first, {kind: 'doors', room: 0});
-    await until(async () => {
-      const {doors, sampled_at_ms: sampled} = (await state(0, first.lobby)).browser_sabotage;
-      return doors.some(door => door.room === 0 && Number(door.until_ms) - Number(sampled) > 1500) &&
-        (await door())?.closed;
-    }, 8000);
-    await browser.holdKey('s', 450);
-    const blocked = await door();
-    assert(blocked?.closed && blocked.y >= 284 && blocked.y <= 290, 'Closed bridge door stops movement');
-    await everybody(first, view => view.browser_sabotage.doors.length === 0, 15000);
-    await until(async () => (await door())?.closed === false);
-    await browser.holdKey('s', 450);
-    const reopened = await door();
-    assert(reopened && !reopened.closed && reopened.y > 312, 'The same bridge doorway is traversable after expiration');
+    await checkLockdown({prefix: 'COMPLETE_LOCKDOWN', step, until, browser: browsers[reporter], label: names[reporter], round: first,
+      approach: () => move(reporter, [[0, 1200], [1, 273]]),
+      activate: () => sabotage(first, {kind: 'doors', room: 0}), state: () => state(0, first.lobby),
+      every: (check, timeout) => everybody(first, check, timeout),
+    });
     await move(reporter, [[1, 230], [0, 1120]]);
   });
 
@@ -290,8 +280,30 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     assert.deepEqual((await state(victim, first.lobby)).my_tasks_done, [0]);
   });
 
+  const medbayReveal = await step('COMPLETE_CONSENTED_MEDBAY_REVEAL_AND_TASK', async () => {
+    const scanner = browsers[victim];
+    const seat = player(victim, await state(victim, first.lobby)).seat;
+    await move(victim, [[1, 890], [0, 400]]);
+    await until(async () => (await text(victim, 'use-console')).includes('Medical Scan') && await tap(scanner, 'use-console'));
+    await until(() => scanner.evaluate(() => {
+      const button = document.querySelector('[data-mg="scan"]');
+      if (button?.disabled || button?.textContent !== 'Confirm public scan') return false;
+      button.focus();
+      return true;
+    }));
+    await everybody(first, view => view.role_reveals.length === 0);
+    await scanner.holdKey('Enter', 45);
+    await everybody(first, view => view.tasks_done === 3 && view.role_reveals.length === 1 &&
+      view.role_reveals[0][0] === seat && view.role_reveals[0][1] === 0);
+    assert.deepEqual(new Set((await state(victim, first.lobby)).my_tasks_done), new Set([0, 5]));
+    return [seat, 0];
+  });
+
   const bodyMeeting = await step('COMPLETE_REPORT_CONSUMES_EXACT_BODY_AND_CANCELS_LIVE_CRISIS', async () => {
     await move(reporter, [[0, Number(body.at.x) + 12], [1, Number(body.at.y)]]);
+    await move(impostor, [[0, 1000], [1, 252]]);
+    await until(() => tap(browsers[impostor], 'use-vent'));
+    await until(async () => (await text(impostor, 'use-vent')).startsWith('Leave maintenance'));
     await sabotage(first, {kind: 'crisis', crisis: 'nav_drift'});
     await everybody(first, view => view.browser_sabotage.crisis?.kind === 'nav_drift', 25000);
     await until(() => tap(browsers[reporter], 'report-body'));
@@ -311,6 +323,11 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     await Promise.all(firstSeats.map(index => until(() => tap(browsers[index], 'meeting-back'))));
     await everybody(first, view => view.phase === 'playing' && view.bodies.length === 0);
   });
+  await step('COMPLETE_NATIVE_MEETING_CLEARS_LIVE_VENT_OCCUPANCY', () => until(() => browsers[impostor].evaluate(() => {
+    const button = document.getElementById('use-vent');
+    return !document.getElementById('gameplay-map').hidden && !button.hidden &&
+      button.textContent.startsWith('Enter maintenance') && document.getElementById('vent-links').childElementCount === 0;
+  })));
 
   const result = await step('COMPLETE_PHYSICAL_EMERGENCY_BALLOTS_EJECT_IMPOSTOR', async () => {
     await callEmergencyMeeting(browsers[reporter], names[reporter], until);
@@ -322,7 +339,7 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     const target = player(impostor, views[0]).seat;
     await vote(first, living, target, 'emergency');
     const final = await everybody(first, view => view.phase === 'ended' &&
-      view.result?.outcome === 'crew_win' && view.result.tasks_done === 2 &&
+      view.result?.outcome === 'crew_win' && view.result.tasks_done === 3 &&
       view.result.impostors_alive === 0 && view.result.crew_alive === 2 && player(impostor, view)?.dead, 75000);
     for (const view of final) assert.deepEqual(view.result, final[0].result);
     return final[0].result;
@@ -374,7 +391,9 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
       });
       assert.equal(await position(index, 2), null);
     }));
-    assert.deepEqual((await state(0, first.lobby)).result, result);
+    const history = await state(0, first.lobby);
+    assert.deepEqual(history.result, result);
+    assert.ok(history.role_reveals.some(([seat, role]) => seat === medbayReveal[0] && role === medbayReveal[1]));
     assert.equal((await exactView(host, first.lobby, first.commit)).phase, 'ended');
     return current;
   });
