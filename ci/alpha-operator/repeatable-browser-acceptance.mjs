@@ -86,7 +86,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
   let host = browsers[0], firefox = browsers[3];
   const seatCount = fourPlayer ? 4 : 3;
   const fixtureNames = fourPlayer ? [names[0], names[1], 'Map Chrome B', names[2]] : names;
-  await step('FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
+  await step(installedStage ? 'INSTALLED_GAME_PAGES_READY' : 'FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
     await Promise.all(browsers.map(browser => browser.navigate(page)));
     await Promise.all(browsers.map(browser => until(() => ready(browser), 45000)));
   });

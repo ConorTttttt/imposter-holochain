@@ -473,10 +473,13 @@ async function main(config, command) {
   const fixture = config.mode === 'fixture';
   if (fixture) await step('NATIVE_MOVEMENT_RELAY_READY', () => startFixtureRelay(config));
   const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
+  const firstChromiumGuestOnly = config.installedRunner && command !== 'round';
+  if (firstChromiumGuestOnly) profileLabels.splice(2);
   if (config.acceptanceSuite === 'combined') profileLabels.push('CHROMIUM_REPLACEMENT');
   await step('EXTENSIONS_LOADED', async () => {
     browsers.push(await launchChromium(config, config.profiles[0]));
     browsers.push(await launchChromium(config, config.profiles[1]));
+    if (firstChromiumGuestOnly) return;
     browsers.push(await launchChromium(config, config.profiles[2]));
     browsers.push(await launchFirefox(config, config.profiles[3]));
     if (config.acceptanceSuite === 'combined') browsers.push(await launchChromium(config, config.profiles[4]));
@@ -524,7 +527,8 @@ async function main(config, command) {
   await step('EXACT_HAPP_INSTALLED', async () => {
     await waitForInstalled(browsers, config, agents);
   });
-  await step(fixture ? 'ALL_FIXTURE_GATEWAY_SESSIONS' : 'FOUR_OPERATOR_GATEWAY_SESSIONS', async () => {
+  await step(fixture ? 'ALL_FIXTURE_GATEWAY_SESSIONS' : config.installedRunner
+    ? 'ALL_INSTALLED_GATEWAY_SESSIONS' : 'FOUR_OPERATOR_GATEWAY_SESSIONS', async () => {
     await Promise.all(browsers.map(browser => until(() => session(browser, config.gateway), 90000)));
   });
   await step(fixture ? 'ALL_FIXTURE_DNA_REGISTRATIONS' : 'ALL_OPERATOR_DNA_REGISTRATIONS', async () => {

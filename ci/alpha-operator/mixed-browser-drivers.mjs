@@ -1,13 +1,16 @@
 import {createRequire} from 'node:module';
 import {realpathSync} from 'node:fs';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {observeHwcWorker} from './chromium-hwc-diagnostics.mjs';
 
 export async function launchChromium(config, profile) {
   const require = createRequire(join(config.hwc, 'package.json'));
   const {chromium} = require('playwright');
   const extension = config.chromiumExtension;
   const args = [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`];
+  const diagnosticPath = config.installedRunner && config.hwcEvidence && join(config.hwcEvidence, basename(profile) + '-worker.json');
+  if (diagnosticPath) args.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0');
   if (config.mode === 'fixture') {
     // Only the public key of the disposable localhost fixture certificate.
     args.push(`--ignore-certificate-errors-spki-list=${config.fixtureSpki}`);
@@ -20,6 +23,7 @@ export async function launchChromium(config, profile) {
     channel: 'chromium', headless: true, args,
   });
   const page = context.pages()[0] ?? await context.newPage();
+  const closeCapture = diagnosticPath ? await observeHwcWorker(profile, diagnosticPath) : null;
   return {
     navigate: path => page.goto(config.frontend + path, {waitUntil: 'domcontentloaded'}),
     evaluate: (fn, arg) => page.evaluate(fn, arg),
@@ -37,7 +41,10 @@ export async function launchChromium(config, profile) {
         await page.keyboard.up(key);
       }
     },
-    close: () => context.close(),
+    async close() {
+      try { await closeCapture?.(); }
+      finally { await context.close(); }
+    },
   };
 }
 

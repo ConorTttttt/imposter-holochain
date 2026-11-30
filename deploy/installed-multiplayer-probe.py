@@ -63,7 +63,7 @@ if __name__ == "__main__":
     elif sys.argv[1] == "admit" and len(args) == 1 and AGENT.fullmatch(args[0]):
         subprocess.run(["imposter-server", "admit", "--instance", INSTANCE, "--agent", args[0]],
                        check=True, timeout=15)
-    elif sys.argv[1] == "registered" and len(args) == 5 and DNA.fullmatch(args[0]) \
+    elif sys.argv[1] == "registered" and len(args) in (3, 5) and DNA.fullmatch(args[0]) \
             and all(AGENT.fullmatch(agent) for agent in args[1:]):
         with sqlite3.connect((BASE / "state/gateway/sessions.sqlite").as_uri() + "?mode=ro", uri=True) as db:
             if all(db.execute("SELECT 1 FROM session_dnas WHERE dna_hash=? AND agent_pubkey=?",

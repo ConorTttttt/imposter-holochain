@@ -17,8 +17,17 @@ unit="imposter-$name"
 mkdir -p "$work" "$evidence"
 runner="$PWD/deploy/installed-multiplayer-probe.py"
 
+resource_snapshot() {
+  {
+    nproc | sed 's/^/logical_cpus=/'
+    awk '/^(MemTotal|MemAvailable|SwapTotal):/ {print}' /proc/meminfo
+    df -B1 --output=size,used,avail /srv /nix "$RUNNER_TEMP" | sed '1d'
+  } > "$evidence/$1-resources.txt"
+}
+
 if [[ $mode == prepare ]]; then
   test ! -e "$base"
+  resource_snapshot before-bootstrap
   # The production validators exclude the control's CI hostname. Change only
   # this throwaway checkout, preserving canonical HTTPS and normal TLS checks.
   python3 - <<'PY'
@@ -99,16 +108,20 @@ jq -e --arg sha "$manifest" \
   <(sudo imposter-server status --instance "$name" --json) >/dev/null
 jq -e --arg host "$OPERATOR_HOST_KEY" --arg seed "$OPERATOR_NETWORK_SEED" \
   '.game.host_agent_pub_key == $host and .game.network_seed == $seed' "$bundle/release-manifest.json" >/dev/null
-sudo imposter-server doctor --instance "$name" --json > "$work/doctor.local.json"
-jq -e 'all(.checks[]; .ok)' "$work/doctor.local.json" >/dev/null
+sudo imposter-server doctor --instance "$name" --json > "$work/doctor.local.json" || true
 jq '{checks: (.checks | map_values(.ok)), multiplayer_acceptance}' "$work/doctor.local.json" > "$evidence/infrastructure.json"
+jq -e 'all(.checks[]; .ok)' "$work/doctor.local.json" >/dev/null
+resource_snapshot after-install
 cmp "$work/chromium-hwc.zip" "$bundle/chromium-hwc.zip"
 unzip -q "$bundle/firefox-desktop-hwc.zip" -d "$work/firefox-extension"
 jq --arg path "$work/firefox-extension" --arg dna "$(jq -er .game.dna_hash "$bundle/release-manifest.json")" \
-  --arg host "$OPERATOR_HOST_KEY" --arg seed "$OPERATOR_NETWORK_SEED" \
-  '. + {firefoxExtension:$path, dna:$dna, host:$host, seed:$seed}' "$work/browsers.json" > "$work/round.json"
+  --arg host "$OPERATOR_HOST_KEY" --arg seed "$OPERATOR_NETWORK_SEED" --arg evidence "$evidence" \
+  '. + {firefoxExtension:$path, dna:$dna, host:$host, seed:$seed, hwcEvidence:$evidence}' "$work/browsers.json" > "$work/round.json"
 
 sudo python3 -I "$runner" network "$evidence/network.json"
+node ci/alpha-operator/installed-native-readiness.mjs "$GITHUB_WORKSPACE/source/ui" \
+  "$(jq -er .dna "$work/round.json")" "$(jq -er .ports.native_a "$work/plan.json")" \
+  "$(jq -er .ports.native_b "$work/plan.json")" "$evidence/authorities.json"
 "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 > "$work/geckodriver.local.log" 2>&1 &
 driver=$!
 trap 'kill "$driver" 2>/dev/null || true' EXIT
@@ -116,4 +129,11 @@ for attempt in {1..30}; do
   if curl -fsS http://127.0.0.1:4444/status | jq -e .value.ready >/dev/null; then break; fi
   sleep 1
 done
-node ci/alpha-operator/mixed-browser.mjs "$mode" "$work/round.json" "$evidence/browser-stages.json"
+browser_status=0
+/usr/bin/time -f 'elapsed_seconds=%e peak_single_process_rss_kib=%M cpu=%P' -o "$evidence/browser-resources.txt" \
+  node ci/alpha-operator/mixed-browser.mjs "$mode" "$work/round.json" "$evidence/browser-stages.json" || browser_status=$?
+for role in native gateway relay; do
+  systemctl show "$unit-$role.service" --property=MemoryPeak,CPUUsageNSec > "$evidence/$role-resources.txt"
+done
+resource_snapshot after-browsers
+exit "$browser_status"

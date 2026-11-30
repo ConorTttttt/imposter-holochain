@@ -35,3 +35,17 @@ For automated Firefox checks, start GeckoDriver on loopback with `--log trace` a
 On a disposable installed candidate, enrol the genuine host and separate guest profiles with both Chromium and Firefox. Install the exact hApp and admit each guest using their public key. Exercise the full four-player scenario, restart the browsers with their profiles intact, check history, and repeat with a replacement guest. Verify direct and forced-TURN audio when TURN acceptance is in scope. Record the release manifest SHA-256 and browser results separately from infrastructure checks. The reviewed operator harness and setup instructions can be run against the instance’s public config, private operator config, release package, native ports and separately prepared browser profiles. [Complete acceptance procedure](browser-complete-release.md) · [Mixed browser harness](browser-unified-release.md)
 
 The earlier hosted integration matrix provides regression context for the frozen release. Its ephemeral host-bound hApps belong to their fixtures. [Complete browser CI run](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506)
+
+## Recreate the disposable acceptance environment
+
+Dispatch the Ubuntu server deployment workflow on the installer branch. Leave the operator host key and network seed blank. The GitHub-hosted Ubuntu 24.04 job enrolls a new Chromium host at the real installer bootstrap origin, builds the reviewed host-bound release, and resumes installation using the same profile. The job uses the control’s HTTPS bootstrap and relay under a narrow hostname allowance in its disposable checkout. Certificate verification remains enabled. The live deployment is independent of this job.
+
+```bash
+gh workflow run server-deployment.yml --ref feature/automated-server-deployment -f installed_multiplayer=lobby
+gh run list --workflow server-deployment.yml --branch feature/automated-server-deployment --event workflow_dispatch
+gh run download RUN_ID --name installed-multiplayer-stage-evidence
+```
+
+Choose `preflight` to stop after the minimal coordinator reads. Choose `lobby` to create the Lobby and verify that the first Chromium guest retrieves the exact action and joins. After that passes, choose `round` on a fresh runner to add Firefox, verify independent HPKE role receipts, and compare the native terminal result. The workflow runs two loopback native admin checks to verify the installed DNA, peer discovery, and full storage and target arcs. It checks Iroh relay handshakes in the installed service journals separately. The artifacts contain stage results, browser timing, resource samples and filtered Chromium worker exceptions.
+
+For an operating-system reboot test, provision a separate Ubuntu 24.04 x86-64 VM with a persistent disk and a disposable address. For an initial lab allocation, use 4 vCPUs, 16 GiB RAM and a 64 GiB disk if the VM also builds the release and runs the browsers. These are starting allocations for measurement. Put the installer under a new instance name, use an approved relay with a trusted TLS chain, and keep browser profiles and state on persistent private storage. If using remote setup, bind a test-only SSH key through the environment’s secure credential store. Run the existing [VM reboot capture](../deploy/test-vm-reboot.py) around an actual reboot and record the exact completed native game separately. Reopen the same profiles to verify terminal history, a new game, and fresh TURN audio after reboot. The hosted runner evidence covers the installed services during its job lifetime.
