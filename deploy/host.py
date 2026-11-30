@@ -22,6 +22,8 @@ SYSTEMD = Path("/etc/systemd/system")
 CLI = Path("/usr/local/bin/imposter-server")
 DEPENDENCIES = ("git", "python3", "jq", "nix-bin", "nix-setup-systemd", "caddy", "openssl", "ca-certificates",
                 "libssl3t64", "libstdc++6", "libgcc-s1", "zlib1g", "iproute2", "util-linux", "xz-utils")
+NIX_SOCKET = Path("/nix/var/nix/daemon-socket/socket")
+NIX_EXTERNAL = Path("/nix/var/nix/profiles/default/bin/nix")
 NIX_CACHE = "https://holochain-ci.cachix.org"
 NIX_CACHE_KEY = "holochain-ci.cachix.org-1:5IUSkZc0aoRS53rfkvH9Kid40NpyjwCMCzwRTXy+QN8="
 SAFE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -91,10 +93,19 @@ def check_host(config, *, install_dependencies, restored_config=None):
         probe = subprocess.run(["dpkg-query", "-W", "-f=${Status}", package], capture_output=True, text=True)
         return probe.returncode == 0 and probe.stdout == "install ok installed"
     missing = [p for p in packages if not installed(p)]
+    if NIX_SOCKET.is_socket() and NIX_EXTERNAL.is_file() and "nix-bin" in missing:
+        version = command([NIX_EXTERNAL, "--version"], capture_output=True, text=True).stdout
+        parsed = re.search(r"(\d+)\.(\d+)", version)
+        check(parsed and tuple(map(int, parsed.groups())) >= (2, 18),
+              "The existing multi-user Nix must support the pinned flakes, version 2.18 or later")
+        missing = [p for p in missing if p not in ("nix-bin", "nix-setup-systemd")]
     if missing and install_dependencies:
         # Signed metadata is often stale or partial on fresh cloud images.
         # Resolve package compatibility against refreshed lists before installing anything.
         install_apt(missing)
+    if install_dependencies and not NIX_SOCKET.is_socket():
+        ctl("enable", "--now", "nix-daemon.socket")
+        check(NIX_SOCKET.is_socket(), "The Nix daemon socket did not start. Check nix-daemon.socket and its journal.")
     config_dir = restored_config or base / "config"
     if config["tls"] == "files":
         if restored_config:
@@ -169,8 +180,7 @@ def install_apt(missing):
     service_packages = set(missing) & {"caddy", "coturn"}
     new_nix = "nix-setup-systemd" in missing or "nix-bin" in missing
     if new_nix:
-        socket = Path("/nix/var/nix/daemon-socket/socket")
-        check(not socket.exists(), "An existing Nix daemon conflicts with Ubuntu Nix packages")
+        check(not NIX_SOCKET.exists(), "An existing Nix daemon conflicts with Ubuntu Nix packages")
     protected_units = {unit for unit in ("caddy.service", "coturn.service") if unit.removesuffix(".service") in service_packages}
     check(not any(active(unit) for unit in protected_units), "An unmanaged Caddy or TURN service is already active")
     check(not service_packages or not (policy.exists() or policy.is_symlink()),
@@ -196,8 +206,10 @@ def install_apt(missing):
         ctl("disable", unit)
     if new_nix:
         configure_new_nix()
+        # The Ubuntu package may have started the service before its socket.
+        # Clear that state on the new daemon, then let systemd activate it on demand.
+        ctl("stop", "nix-daemon.service", "nix-daemon.socket")
         ctl("enable", "--now", "nix-daemon.socket")
-        ctl("try-restart", "nix-daemon.service")
 
 
 def own_dir(path, mode, owner=None):
@@ -303,9 +315,16 @@ def shell_as(user, home, base, args, *, use_proxy=False, **kwargs):
            "PATH": str(base / "toolchain/node/bin") + ":" + SAFE_ENV["PATH"],
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
            "PYTHONDONTWRITEBYTECODE": "1"}
+    groups = []
     if use_proxy:
         env.update(proxy_environment())
-    return command(args, user=user, group=user, extra_groups=[], env=env, cwd=home, **kwargs)
+        if NIX_EXTERNAL.is_file():
+            env["PATH"] += ":" + str(NIX_EXTERNAL.parent)
+        try:
+            groups.append(grp.getgrnam("nix-users").gr_gid)
+        except KeyError:
+            pass
+    return command(args, user=user, group=user, extra_groups=groups, env=env, cwd=home, **kwargs)
 
 
 def builder(base, config):
