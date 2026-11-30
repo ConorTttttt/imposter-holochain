@@ -97,3 +97,67 @@ sudo imposter-server doctor --instance "$name" --json
 sudo imposter-server admission-status --instance "$name" --agent "$agent" | jq -e '.allowed'
 sudo cmp "$base/state/gateway/identity.key" "$base.preserved/state/gateway/identity.key"
 printf '%s\n' 'Verified installer startup, restart, native DNA, gateway admission and revocation, cold backup and live restore on Ubuntu.'
+
+# The installer commit has identical browser, gateway, native and extension
+# artifacts. Give that unchanged payload a separate independently verified record.
+mkdir -m 0700 "$work/compatible"
+python3 - "$archive" "$work/compatible" "$record" <<'PY'
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+sys.path.insert(0, "deploy")
+import operations
+import releases
+archive, output, record = map(Path, sys.argv[1:])
+pin = releases.read_json(record)
+revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+with tempfile.TemporaryDirectory(dir=output) as staging, operations.reviewed_modules() as (_, package, __):
+    root = Path(staging)
+    releases.unpack(archive, root)
+    manifest = releases.package_verify(root, pin["revision"], pin["manifest_sha256"])
+    manifest["release_commit"] = revision
+    releases.write_json(root / "release-manifest.json", manifest, 0o644)
+    (root / "SHA256SUMS").write_text(package.checksums(root, set(manifest["artifacts"])))
+    digest = releases.digest(root / "release-manifest.json")
+    releases.package_verify(root, revision, digest)
+    candidate = output / "compatible.tar.gz"
+    with tarfile.open(candidate, "w:gz") as bundle:
+        for path in sorted(root.iterdir()):
+            bundle.add(path, arcname=path.name)
+    releases.write_json(output / "record.json", {"revision": revision, "manifest_sha256": digest,
+                        "artifact_sha256": releases.digest(candidate)})
+PY
+candidate_record="$work/compatible/record.json"
+candidate_rev=$(jq -er .revision "$candidate_record")
+candidate_manifest=$(jq -er .manifest_sha256 "$candidate_record")
+candidate_sha=$(jq -er .artifact_sha256 "$candidate_record")
+update=(imposter-server update --instance "$name" --revision "$candidate_rev"
+  --archive "$work/compatible/compatible.tar.gz" --artifact-sha256 "$candidate_sha"
+  --manifest-sha256 "$candidate_manifest")
+unit_dropin="/etc/systemd/system/imposter-$name-relay.service.d"
+failure_hook="/usr/local/lib/imposter-hosted-fail-update"
+sudo install -d "$unit_dropin"
+printf '%s\n' '#!/bin/sh' 'test "$(basename "$(readlink "$1/active")")" != "$2"' > "$work/fail-update"
+sudo install -m 0755 "$work/fail-update" "$failure_hook"
+printf '[Service]\nExecStartPre=%s %s %s\n' "$failure_hook" "$base" "$candidate_manifest" |
+  sudo tee "$unit_dropin/99-test-startup-failure.conf" >/dev/null
+sudo systemctl daemon-reload
+if sudo "${update[@]}"; then
+  echo 'Activation unexpectedly succeeded with a deliberate relay startup failure' >&2
+  exit 1
+fi
+sudo imposter-server status --instance "$name" --json |
+  jq -e --arg expected "$manifest" '.active_release.manifest_sha256 == $expected'
+sudo imposter-server doctor --instance "$name" --json
+sudo rm "$unit_dropin/99-test-startup-failure.conf" "$failure_hook"
+sudo systemctl daemon-reload
+sudo "${update[@]}"
+sudo imposter-server status --instance "$name" --json |
+  jq -e --arg expected "$candidate_manifest" '.active_release.manifest_sha256 == $expected'
+sudo imposter-server rollback --instance "$name"
+sudo imposter-server status --instance "$name" --json |
+  jq -e --arg expected "$manifest" '.active_release.manifest_sha256 == $expected'
+sudo imposter-server doctor --instance "$name" --json
+printf '%s\n' 'Verified live compatible update, failed-activation recovery and rollback on Ubuntu.'
