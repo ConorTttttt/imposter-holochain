@@ -1,5 +1,64 @@
 # Install Imposter on Ubuntu
 
+## Add a candidate to an existing Ubuntu/Tailscale server
+
+Use Ubuntu 24.04 x86-64, systemd, and at least 4 GiB free. This example creates `/mnt/holochain/imposter-candidate` and uses two HTTPS ports on the server’s existing Tailscale name. It leaves the instance at `/mnt/holochain/imposter-server` in service. Run the commands from an administrator’s shell on the server. Your tailnet policy must allow players to reach the two candidate ports.
+
+```bash
+git clone https://github.com/ConorTttttt/imposter-holochain.git imposter-installer
+cd imposter-installer
+git checkout --detach bbafc8267b7a41ce22bd7d1e307926d9167712b7
+tail_ip=$(tailscale ip -4)
+tail_name=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+printf '%s %s\n' "$tail_ip" "$tail_name"
+sudo ss -ltnp '( sport = :443 or sport = :8443 or sport = :8444 or sport = :18095 or sport = :18096 or sport = :34675 or sport = :34677 )'
+```
+
+Use another pair of HTTPS ports if 8443 or 8444 is occupied. Use four unused backend ports. Git, Python 3, and a running Tailscale client are needed to enter these commands. The installer preflights the remaining Ubuntu packages, including Caddy, OpenSSL, Nix and optional coturn, and installs the pinned Node/npm and Holochain toolchains. Set the two endpoints below to your approved Kitsune bootstrap and relay URLs.
+
+```bash
+plan="$PWD/imposter-candidate.json"
+python3 - "$tail_ip" "$tail_name" "$plan" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+ip, name, output = sys.argv[1:]
+if not ip or not name:
+    raise SystemExit("Tailscale must supply both a tailnet IPv4 address and a MagicDNS name")
+plan = json.loads(Path("deploy/config.example.json").read_text())
+plan.update(name="candidate", directory="/mnt/holochain/imposter-candidate",
+            mode="tailscale", bind=ip, tls="internal",
+            frontend_origin=f"https://{name}:8443", gateway_origin=f"https://{name}:8444",
+            ports={"gateway": 18096, "movement": 18095, "native_a": 34675, "native_b": 34677})
+Path(output).write_text(json.dumps(plan, indent=2) + "\n")
+PY
+${EDITOR:-nano} "$plan"
+sudo bash deploy/install.sh --config "$plan" --dry-run
+```
+
+Acquire and verify the original gateway ZIP using the command in [Gateway artifact](#gateway-artifact). Put it at `$PWD/reviewed-gateway.zip`. Then start setup and export the candidate’s public CA.
+
+```bash
+sudo bash deploy/install.sh --config "$plan" --yes --gateway-archive "$PWD/reviewed-gateway.zip"
+sudo imposter-server ca --instance candidate --output "$PWD/candidate-ca.crt"
+```
+
+Trust that CA on the browser device, open the printed setup URL, and [enrol a dedicated host Chromium profile](#2-enrol-the-genuine-host-browser). Save the complete signed line as `host-proof.txt` on the server. Resume using the same candidate registration.
+
+```bash
+sudo imposter-server install --instance candidate --host-proof-file "$PWD/host-proof.txt" \
+  --gateway-archive "$PWD/reviewed-gateway.zip"
+sudo imposter-server doctor --instance candidate --json
+sudo imposter-server invite --instance candidate
+sudo imposter-server admit --instance candidate --agent "$PLAYER_PUBLIC_KEY"
+sudo imposter-server backup --instance candidate
+```
+
+Return to the enrolled Chromium profile and choose **Install and connect**. For voice, check signalling in `doctor`, then use two admitted profiles to verify audio and the selected ICE candidates. A compatible update establishes the prior release that `sudo imposter-server rollback --instance candidate` can restore. [Voice diagnostics](browser-proximity-voice.md) · [Management and rollback](server-management.md) · [Backup recovery](server-backup-and-recovery.md)
+
+## Other Ubuntu deployments
+
 Use a dedicated Ubuntu 24.04 x86-64 server or a disposable Ubuntu candidate with systemd and at least 4 GiB free. Use a separate directory, hostname and set of backend ports for each candidate. The wizard defaults to `/mnt/holochain/imposter-server`. If that directory already contains a deployment, select a new directory such as `/mnt/holochain/imposter-candidate`.
 
 You need two browser HTTPS origins and operator-approved native bootstrap and relay URLs. The installer uses its own Caddy service for the instance. Choose unoccupied HTTPS addresses and ports, and point DNS at those addresses. Its gateway, native admin and relay backend listeners use IPv4 loopback.
@@ -31,11 +90,13 @@ sudo bash deploy/install.sh --config /tmp/imposter-plan.json --yes
 
 The plan lists the reviewed Git revision and missing Ubuntu packages. The installer uses signed Ubuntu packages, the verified Node 22.22.0 archive, and the native checkout’s Nix and Cargo locks. When it installs Ubuntu Nix, it adds the signed Holochain CI binary cache listed in the reviewed acceptance workflow. On a server that already has a compatible Ubuntu Nix daemon, its administrator can configure the same reviewed cache to avoid rebuilding the toolchain. The default release source revision is `8dc851efeaefe6103b6aa256749bc1aa96b48730`. [Complete browser release pins](browser-complete-release.md)
 
-For a source build, obtain the pinned gateway Actions archive before resuming with the signed identity. On a workstation with GitHub Actions read access, run the following and copy the ZIP to the server. The installer verifies its pinned digest, source archive, provenance and executable before use.
+### Gateway artifact
+
+For a source build, obtain the pinned gateway archive before resuming with the signed identity. On a workstation with GitHub Actions read access, run the following and copy the ZIP to the server. The installer verifies its pinned digest, source archive, provenance and executable before use.
 
 ```bash
 gh api repos/ConorTttttt/imposter-holochain/actions/artifacts/15311312957/zip > reviewed-gateway.zip
-sha256sum reviewed-gateway.zip
+printf '%s  %s\n' b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36 reviewed-gateway.zip | sha256sum --check
 ```
 
 Expected archive SHA-256 is `b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36`. Supply it with `--gateway-archive /absolute/reviewed-gateway.zip`. If you have the reviewed unpacked files, use `--gateway-directory /absolute/reviewed-gateway`. The installer can also use an already authenticated `gh` on the server. Preserve a copy of the artifact because Actions artifacts can expire. [Reviewed gateway artifact](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46264168762/artifacts/15311312957)

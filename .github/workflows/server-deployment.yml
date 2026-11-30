@@ -23,12 +23,47 @@ on:
         description: Build for a new runner-local Chromium HWC profile and exercise the full installed stack
         type: boolean
         default: false
+      stage_reviewed_gateway:
+        description: Copy the pinned gateway artifact to its versioned draft release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  stage-gateway:
+    if: github.event_name == 'workflow_dispatch' && inputs.stage_reviewed_gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and stage the original reviewed ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin=release/browser-alpha/complete-gateway.json
+          sha=$(jq -er .artifact_sha256 "$pin")
+          tag="browser-complete-gateway-${sha:0:8}"
+          asset="reviewed-gateway-${sha:0:8}.zip"
+          gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx true
+          work=$(mktemp -d)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(jq -er .artifact_id "$pin")/zip" > "$work/$asset"
+          printf '%s  %s\n' "$sha" "$asset" > "$work/SHA256SUMS"
+          (cd "$work" && sha256sum --check SHA256SUMS)
+          unzip -q "$work/$asset" -d "$work/gateway"
+          printf '%s  %s\n' "$(jq -er .pins.sha256 "$pin")" "$work/gateway/h2hc-linker" | sha256sum --check
+          printf '%s  %s\n' "$(jq -er .source_archive_sha256 "$pin")" "$work/gateway/h2hc-linker-source.tar.gz" | sha256sum --check
+          gh release upload "$tag" "$work/$asset" "$work/SHA256SUMS"
+
   deployment:
+    if: github.event_name != 'workflow_dispatch' || !inputs.stage_reviewed_gateway
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -54,6 +89,7 @@ jobs:
           sudo journalctl -u imposter-ci-check-proxy -u imposter-ci-check-turn -n 80 --no-pager
 
   enrolment:
+    if: github.event_name != 'workflow_dispatch' || !inputs.stage_reviewed_gateway
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
