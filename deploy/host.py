@@ -22,6 +22,8 @@ SYSTEMD = Path("/etc/systemd/system")
 CLI = Path("/usr/local/bin/imposter-server")
 DEPENDENCIES = ("git", "python3", "jq", "nix-bin", "nix-setup-systemd", "caddy", "openssl", "ca-certificates",
                 "libssl3t64", "libstdc++6", "libgcc-s1", "zlib1g", "iproute2", "util-linux", "xz-utils")
+NIX_CACHE = "https://holochain-ci.cachix.org"
+NIX_CACHE_KEY = "holochain-ci.cachix.org-1:5IUSkZc0aoRS53rfkvH9Kid40NpyjwCMCzwRTXy+QN8="
 SAFE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
@@ -132,9 +134,35 @@ def apt_simulate(missing):
     check(result.returncode == 0, "Ubuntu apt cannot resolve required packages. Check signed archive sources and run apt-get update.")
 
 
+def configure_new_nix():
+    # Match the frozen release workflow's signed Holochain binary cache.
+    # Include it only for the daemon this installer is provisioning.
+    directory = Path("/etc/nix")
+    directory.mkdir(mode=0o755, exist_ok=True)
+    spec = directory / "imposter-server-cache.conf"
+    content = (f"extra-substituters = {NIX_CACHE}\n"
+               f"extra-trusted-public-keys = {NIX_CACHE_KEY}\n").encode()
+    if spec.exists() or spec.is_symlink():
+        check(spec.is_file() and not spec.is_symlink() and spec.read_bytes() == content,
+              "An existing Nix binary-cache configuration differs from the reviewed cache")
+    else:
+        atomic_write(spec, content, 0o644)
+    nix_conf = directory / "nix.conf"
+    check(not nix_conf.is_symlink(), "Resolve the existing Nix configuration before provisioning its cache")
+    current = nix_conf.read_bytes() if nix_conf.exists() else b""
+    include = f"include {spec}".encode()
+    if include not in current.splitlines():
+        separator = b"" if not current or current.endswith(b"\n") else b"\n"
+        atomic_write(nix_conf, current + separator + include + b"\n", 0o644)
+
+
 def install_apt(missing):
     policy = Path("/usr/sbin/policy-rc.d")
     service_packages = set(missing) & {"caddy", "coturn"}
+    new_nix = "nix-setup-systemd" in missing or "nix-bin" in missing
+    if new_nix:
+        socket = Path("/nix/var/nix/daemon-socket/socket")
+        check(not socket.exists(), "An existing Nix daemon conflicts with Ubuntu Nix packages")
     protected_units = {unit for unit in ("caddy.service", "coturn.service") if unit.removesuffix(".service") in service_packages}
     check(not any(active(unit) for unit in protected_units), "An unmanaged Caddy or TURN service is already active")
     check(not service_packages or not (policy.exists() or policy.is_symlink()),
@@ -157,8 +185,10 @@ def install_apt(missing):
             policy.unlink()
     for unit in sorted(protected_units):
         ctl("disable", unit)
-    if "nix-setup-systemd" in missing or "nix-bin" in missing:
+    if new_nix:
+        configure_new_nix()
         ctl("enable", "--now", "nix-daemon.socket")
+        ctl("try-restart", "nix-daemon.service")
 
 
 def own_dir(path, mode, owner=None):

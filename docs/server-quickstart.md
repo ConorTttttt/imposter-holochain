@@ -29,7 +29,7 @@ sudo bash deploy/install.sh --config /tmp/imposter-plan.json --dry-run
 sudo bash deploy/install.sh --config /tmp/imposter-plan.json --yes
 ```
 
-The plan lists the reviewed Git revision and missing Ubuntu packages. The installer uses signed Ubuntu packages, the verified Node 22.22.0 archive, and the native checkout’s Nix and Cargo locks. The default release source revision is `8dc851efeaefe6103b6aa256749bc1aa96b48730`. [Complete browser release pins](browser-complete-release.md)
+The plan lists the reviewed Git revision and missing Ubuntu packages. The installer uses signed Ubuntu packages, the verified Node 22.22.0 archive, and the native checkout’s Nix and Cargo locks. When it installs Ubuntu Nix, it adds the signed Holochain CI binary cache listed in the reviewed acceptance workflow. On a server that already has a compatible Ubuntu Nix daemon, its administrator can configure the same reviewed cache to avoid rebuilding the toolchain. The default release source revision is `8dc851efeaefe6103b6aa256749bc1aa96b48730`. [Complete browser release pins](browser-complete-release.md)
 
 For a source build, obtain the pinned gateway Actions archive before resuming with the signed identity. On a workstation with GitHub Actions read access, run the following and copy the ZIP to the server. The installer verifies its pinned digest, source archive, provenance and executable before use.
 
