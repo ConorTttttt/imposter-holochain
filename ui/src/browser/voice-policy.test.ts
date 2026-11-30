@@ -26,6 +26,7 @@ test("voice uses shared geometry, sabotage vision and phase-specific sender rule
   assert.deepEqual(measure("meeting", ghost, crew), { receive: 1, send: false });
   assert.deepEqual(measure("meeting", crew, ghost), { receive: 0, send: true });
   assert.deepEqual(measure("meeting", ghost, { ...other, dead: true }), { receive: 1, send: true });
+  assert.deepEqual(measure("playing", ghost, { ...other, dead: true }), { receive: 1, send: true });
   nearCrew.inVent = true;
   assert.deepEqual(measure("playing", crew, other), { receive: 0, send: false });
   assert.deepEqual(measure("lobby", crew, ghost), { receive: 1, send: true });
