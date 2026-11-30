@@ -19,6 +19,9 @@ on:
       network_seed:
         description: Public host-bound network seed recorded by the installer
         type: string
+      disposable_proof:
+        description: Optional public challenge and proof from the disposable installation test
+        type: string
 
 permissions:
   contents: read
@@ -176,3 +179,18 @@ jobs:
           path: ${{ runner.temp }}/distribution
           if-no-files-found: error
           retention-days: 7
+      - name: Verify the installed server and live backup and restore
+        if: inputs.disposable_proof != ''
+        env:
+          IMPOSTER_DISPOSABLE_UBUNTU: '1'
+          DISPOSABLE_PROOF: ${{ inputs.disposable_proof }}
+        working-directory: installer-checks
+        run: |
+          proof="$RUNNER_TEMP/disposable-proof.json"
+          printf '%s\n' "$DISPOSABLE_PROOF" > "$proof"
+          bash deploy/test-hosted-server.sh "$RUNNER_TEMP/distribution" "$GITHUB_WORKSPACE/game" "$proof"
+      - name: Installed server diagnostics
+        if: failure() && inputs.disposable_proof != ''
+        run: |
+          sudo systemctl list-units 'imposter-hosted-test-*' --all --no-pager
+          sudo journalctl -u 'imposter-hosted-test-*' -n 80 --no-pager
