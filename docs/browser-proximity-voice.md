@@ -96,6 +96,26 @@ The hosted fixture uses a generated Chromium tone, the Firefox synthetic capture
 
 The complete-game matrix passed on `8dc851efeaefe6103b6aa256749bc1aa96b48730`. The combined four-player fixture used actual installed Chromium and Firefox HWC profiles plus a separate replacement profile. It verified decoded live audio near another player, quiet playback after separation, the lights-out range, vent entry and exit, native death on every client, living-to-ghost audio, quiet living playback from a ghost, results group audio and a replacement Lobby with fresh consent. Native lockdown collision, reopening, body reporting, native meetings and ejection also passed in the same scenario. [Combined job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141546109099)
 
+The expanded combined fixture passed on `ed6a5bcae1dbeeb7ed8f1a19ce008aa0c0cefca7`, based on that complete-game revision. It used a natively dealt guest impostor and a Chromium-to-Firefox or Firefox-to-Chromium audio path. The capture source was synthetic. RMS is the median decoded signal level after receive gain. Packet and byte counts are the audio RTP increments across the same three samples.
+
+| Live gameplay sample | Received RMS | RTP packets | RTP payload bytes |
+| --- | ---: | ---: | ---: |
+| Close together | 0.07052 | 65 | 5176 |
+| Farther apart within hearing range | 0.04039 | 65 | 5265 |
+| Clear path at wall-test distance | 0.03220 | 65 | 5265 |
+| Behind the fixed wall at comparable distance | 0.01028 | 65 | 5265 |
+| Open Bridge doorway | 0.06991 | 67 | 5265 |
+| Native Bridge lockdown | 0.02101 | 69 | 5346 |
+| Same doorway after native deadline | 0.06990 | 65 | 5265 |
+| Before lights sabotage | 0.04938 | 66 | 5346 |
+| Inside the smaller crew hearing radius with lights out | 0.06179 | 66 | 5346 |
+
+The distant and lights-out out-of-range checks required three consecutive RMS samples below 0.001. The wall and closed-door samples kept receiving RTP while playback fell to approximately one-third of the corresponding clear sample. Door reopening restored both traversal and playback. [Expanded combined job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46382503717/job/141724847271) · [Anonymous waveform and RTP evidence](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46382503717/artifacts/15359303943)
+
+In the Maintenance Network, the guest impostor's microphone stayed enabled while all three WebRTC senders detached their tracks at entry and during linked hatch transitions. The remote listener went quiet and received audio again after exit. A native body report started a meeting while the impostor was vented. Living meeting audio reached all three peers, vent controls cleared when play resumed, and the next Lobby started with fresh vent and voice state.
+
+After the native kill appeared on all four clients, the ghost still received the nearby living microphone. With only the ghost microphone enabled, all three of its WebRTC senders held no audio track and living playback stayed quiet. The meeting retained that restriction. Ejecting the impostor ended the round and results reattached the ghost microphone for all three peers. With four seats and one impostor, a second crewmate death would reach parity, so the active-round ghost-to-ghost rule has isolated policy coverage. [Expanded combined job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46382503717/job/141724847271)
+
 The complete revision also passed three-player direct ICE and all six four-player forced-TURN pairs. The direct suite repeated microphone opt-in, mute, deafen, push-to-talk, actual relay and both browser process restarts, gateway revocation and readmission, replacement guest, cross-Lobby isolation and results voice. [Direct and recovery job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141546109128) · [Forced TURN job](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141546109164) · [Release evidence](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/job/141551755107)
 
 | Complete-game hosted measurement | Three players, direct ICE | Four players, forced TURN |
@@ -107,6 +127,6 @@ The complete revision also passed three-player direct ICE and all six four-playe
 
 Direct media recovered in 1.99 s after the relay restart, 1.51 s after refresh, and 3.44 s after gateway readmission. The Chromium and Firefox process restart checks took 7.20 and 10.58 s, respectively, including profile and gateway readiness. Those restart samples were longer than the original 3.75 and 5.82 s samples. Both runs had comparable RTP payload rates. [Direct telemetry](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/artifacts/15335744617) · [TURN telemetry](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46326383506/artifacts/15336730382)
 
-The 74 UI tests on the pinned Node 22.22.0 runtime cover signalling bounds, recipient and session binding, cross-Lobby rejection, revocation and phase policy, including ghost-to-ghost voice. The local mixed-browser native-membership fixture also measured real audio for wall attenuation, lights, vents, ghost meeting rules and results. In the combined four-player game, the impostor's ejection ends the round immediately and switches the voice group to results. The ghost-to-ghost playing policy is covered by the isolated policy tests.
+The 74 UI tests on the pinned Node 22.22.0 runtime cover signalling bounds, recipient and session binding, cross-Lobby rejection, revocation and phase policy, including ghost-to-ghost voice. The local mixed-browser native-membership fixture also measured real audio for wall attenuation, lights, vents, ghost meeting rules and results.
 
 The mesh uses `n − 1` connections per player and `n(n − 1)/2` total. Each active sender can upload a separate Opus stream per peer. The hosted rates above are RTP payload bandwidth on a single machine. In a local three-Chromium run, the renderer main thread spent 5.4–5.8 ms executing tasks over a four-second live-audio sample and 5.4–7.7 ms over a muted sample. Whole-browser CPU and memory, total network traffic and separate-network performance remain unmeasured.
