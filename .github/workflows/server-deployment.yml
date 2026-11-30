@@ -37,3 +37,31 @@ jobs:
           sudo ss -lntup
           sudo systemctl list-units 'imposter-ci-check-*' --all --no-pager
           sudo journalctl -u imposter-ci-check-proxy -u imposter-ci-check-turn -n 80 --no-pager
+
+  enrolment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - id: pins
+        name: Read the reviewed HWC source pin
+        run: printf 'hwc=%s\n' "$(jq -er .hwc_commit release/browser-alpha/pins.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: Holo-Host/holo-web-conductor
+          ref: ${{ steps.pins.outputs.hwc }}
+          path: hwc-enrolment
+          persist-credentials: false
+      - name: Build the pinned Chromium extension
+        run: bash release/browser-alpha/build-extension.sh hwc-enrolment
+      - name: Install Chromium and run origin-approved enrolment
+        run: |
+          (cd hwc-enrolment && npx --no-install playwright install --with-deps chromium)
+          node deploy/test-enrol.mjs hwc-enrolment
