@@ -74,11 +74,12 @@ import settings
 
 plan = settings.validate(settings.read_json(sys.argv[1]))
 base = Path(plan["directory"])
-host.check_host(plan, install_dependencies=True)
-host.layout(base, plan)
-secret = releases.digest(base / "config/secrets/gateway")
-host.layout(base, plan)
-assert releases.digest(base / "config/secrets/gateway") == secret
+with host.registry_lock():
+    host.check_host(plan, install_dependencies=True)
+    host.layout(base, plan)
+    secret = releases.digest(base / "config/secrets/gateway")
+    host.layout(base, plan)
+    assert releases.digest(base / "config/secrets/gateway") == secret
 
 root = base / "releases/bootstrap"
 with operations.reviewed_modules() as (_, pkg, site):
