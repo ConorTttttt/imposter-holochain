@@ -490,23 +490,21 @@ def render_units(base, config):
     units = {role_unit(config, "proxy"): template("proxy.service", EXTRA=extra)}
     for role in roles[1:]:
         after = ""
-        requires = ""
         writes = str(base / "state/gateway")
         if role == "gateway":
             extra = credential("gateway", secrets_path / "gateway")
         elif role == "native":
-            extra = credential("native", secrets_path / "native") + "\nStandardInput=file:%d/native"
+            extra = credential("native", secrets_path / "native")
             writes = str((base / "state/native").resolve())
         elif role == "relay":
             after = " ".join(role_unit(config, x) for x in ("gateway", "native"))
-            requires = "BindsTo=" + after
             extra = credential("turn-secret", secrets_path / "turn-secret") if config["turn"] else ""
         else:
             extra = credential("turn.conf", secrets_path / "turn.conf")
             extra += f"\nRuntimeDirectory=imposter-{config['name']}-turn\nRuntimeDirectoryMode=0700"
             writes = str(base / "state/turn")
         units[role_unit(config, role)] = template("application.service", ROLE=role, AFTER=after,
-                                                  REQUIRES=requires, WRITES=writes, EXTRA=extra)
+                                                  WRITES=writes, EXTRA=extra)
     services = " ".join(role_unit(config, role) for role in roles)
     units[target(config)] = template("instance.target", SERVICES=services)
     return units

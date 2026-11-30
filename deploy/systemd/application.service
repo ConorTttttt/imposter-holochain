@@ -3,7 +3,6 @@ Description=Imposter @NAME@ @ROLE@
 Wants=network-online.target
 RequiresMountsFor=@BASE@
 After=network-online.target @AFTER@
-@REQUIRES@
 PartOf=imposter-@NAME@.target
 StartLimitIntervalSec=300
 StartLimitBurst=8

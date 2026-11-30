@@ -193,4 +193,8 @@ jobs:
         if: failure() && inputs.disposable_proof != ''
         run: |
           sudo systemctl list-units 'imposter-hosted-test-*' --all --no-pager
-          sudo journalctl -u 'imposter-hosted-test-*' -n 80 --no-pager
+          for role in gateway native relay proxy kitsune; do
+            unit="imposter-hosted-test-$role.service"
+            echo "Initial journal for $unit"
+            sudo journalctl -u "$unit" --no-pager | sed -n '1,60p'
+          done

@@ -129,8 +129,9 @@ def admin_secret(path):
     return value
 
 
-def gateway_environment(public, paths, gateway_port=8090):
-    secret = admin_secret(paths["admin_secret_file"])
+def gateway_environment(public, paths, gateway_port=8090, *, credential=None):
+    secret = admin_secret(paths["admin_secret_file"]) if credential is None else credential
+    require(re.fullmatch(r"[0-9a-f]{64}", secret), "Expected a 32-byte hex gateway admin secret")
     for key in ("gateway_identity_file", "gateway_session_db"):
         require(paths[key].parent.is_dir(), "Create the protected gateway state directory first")
     env = {k: v for k, v in os.environ.items() if not k.startswith("H2HC_LINKER_")}
@@ -145,8 +146,8 @@ def gateway_environment(public, paths, gateway_port=8090):
     return env
 
 
-def run_gateway(root, public, paths, gateway_port=8090):
-    env = gateway_environment(public, paths, gateway_port)
+def run_gateway(root, public, paths, gateway_port=8090, *, credential=None):
+    env = gateway_environment(public, paths, gateway_port, credential=credential)
     os.umask(0o077)
     exe = str((root / GATEWAY).resolve())
     os.execve(exe, [exe, "--address", "127.0.0.1", "--port", str(gateway_port)], env)

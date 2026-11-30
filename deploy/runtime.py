@@ -23,14 +23,15 @@ def main(base, role):
     if role == "turn":
         os.execv("/usr/bin/turnserver", ["turnserver", "-c", str(credentials / "turn.conf")])
     if role == "gateway":
-        paths["admin_secret_file"] = credentials / "gateway"
-        run_gateway(package, public, paths, ports["gateway"])
+        run_gateway(package, public, paths, ports["gateway"],
+                    credential=(credentials / "gateway").read_text().strip())
     if role in ("native", "init-native", "native-status", "relay"):
         os.environ["PATH"] = (base / "toolchain/native-path").read_text().strip() + ":/usr/bin:/bin"
         if role in ("native", "init-native"):
+            credential = ((credentials / "native").read_text().strip() if role == "native"
+                          else sys.stdin.readline().rstrip("\n"))
             native_command("run-native" if role == "native" else role, package, public,
-                           paths["native_authority_root"], authority_ports,
-                           credential=sys.stdin.readline().rstrip("\n"))
+                           paths["native_authority_root"], authority_ports, credential=credential)
             return
         dna = load(package / "release-manifest.json")["game"]["dna_hash"]
         if role == "native-status":

@@ -54,7 +54,6 @@ class ConfigurationTests(unittest.TestCase):
         self.config["voice"] = False
         units = host.render_units(Path(self.config["directory"]), self.config)
         native = units["imposter-imposter-native.service"]
-        self.assertIn("StandardInput=file:%d/native", native)
         self.assertIn("LoadCredential=native:", native)
         self.assertIn("RequiresMountsFor=/mnt/holochain/imposter-server", native)
         self.assertIn("User=ig-imposter", native)
@@ -68,6 +67,23 @@ class ConfigurationTests(unittest.TestCase):
 class ReleaseTests(unittest.TestCase):
     def test_read_only_probe_can_allow_a_nonzero_exit(self):
         self.assertEqual(releases.command(["false"], check=False).returncode, 1)
+
+    def test_gateway_accepts_an_injected_credential_without_relaxing_file_checks(self):
+        with tempfile.TemporaryDirectory() as scratch, operations.reviewed_modules() as (deploy, _, __):
+            root = Path(scratch)
+            public = {"bootstrap_url": "https://bootstrap.example.org", "relay_url": "https://relay.example.org"}
+            credential = "12" * 32
+            secret_file = root / "admin"
+            secret_file.write_text(credential)
+            secret_file.chmod(0o440)
+            paths = {"admin_secret_file": secret_file, "gateway_identity_file": root / "identity",
+                     "gateway_session_db": root / "sessions"}
+            with self.assertRaisesRegex(ValueError, "Restrict the gateway secret file"):
+                deploy.gateway_environment(public, paths)
+            environment = deploy.gateway_environment(public, paths, credential=credential)
+            self.assertEqual(environment["H2HC_LINKER_ADMIN_SECRET"], credential)
+            with self.assertRaisesRegex(ValueError, "32-byte hex"):
+                deploy.gateway_environment(public, paths, credential="bad")
 
     def test_protected_native_runner_redacts_credential_and_lair_url(self):
         with tempfile.TemporaryDirectory() as scratch, operations.reviewed_modules() as (deploy, pkg, _):
