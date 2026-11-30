@@ -8,6 +8,17 @@ on:
       - 'docs/server-*.md'
       - '.github/workflows/server-deployment.yml'
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Full reviewed complete-browser source revision
+        default: '8dc851efeaefe6103b6aa256749bc1aa96b48730'
+        type: string
+      host_key:
+        description: Public HWC key already authenticated by the operator's installer
+        type: string
+      network_seed:
+        description: Public host-bound network seed recorded by the installer
+        type: string
 
 permissions:
   contents: read
@@ -65,3 +76,90 @@ jobs:
         run: |
           (cd hwc-enrolment && npx --no-install playwright install --with-deps chromium)
           node deploy/test-enrol.mjs hwc-enrolment
+
+  operator-package:
+    if: github.event_name == 'workflow_dispatch' && (inputs.host_key != '' || inputs.network_seed != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASE_REVISION: ${{ inputs.revision }}
+      OPERATOR_HOST_KEY: ${{ inputs.host_key }}
+      OPERATOR_NETWORK_SEED: ${{ inputs.network_seed }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check the recorded public operator inputs
+        run: |
+          [[ $RELEASE_REVISION =~ ^[0-9a-f]{40}$ ]]
+          [[ $OPERATOR_HOST_KEY =~ ^uhCAk[A-Za-z0-9_-]{48}$ ]]
+          [[ $OPERATOR_NETWORK_SEED =~ ^g1\.$OPERATOR_HOST_KEY\.[0-9a-f]{32}$ ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision }}
+          path: source
+          persist-credentials: false
+      - id: pins
+        name: Read the reviewed source pins
+        run: |
+          for name in game_commit hwc_commit node_version; do
+            printf '%s=%s\n' "$name" "$(jq -er ".$name" source/release/browser-alpha/pins.json)" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pins.outputs.game_commit }}
+          path: game
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Holo-Host/holo-web-conductor
+          ref: ${{ steps.pins.outputs.hwc_commit }}
+          path: hwc
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.pins.outputs.node_version }}
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+            substituters = https://holochain-ci.cachix.org https://cache.nixos.org
+            trusted-public-keys = holochain-ci.cachix.org-1:5IUSkZc0aoRS53rfkvH9Kid40NpyjwCMCzwRTXy+QN8= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+            max-jobs = 2
+            cores = 2
+      - name: Verify the reviewed gateway artifact and build for the supplied host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin=source/release/browser-alpha/complete-gateway.json
+          gateway="$RUNNER_TEMP/reviewed-gateway"
+          mkdir "$gateway"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(jq -er .artifact_id "$pin")/zip" > "$gateway/archive.zip"
+          printf '%s  %s\n' "$(jq -er .artifact_sha256 "$pin")" "$gateway/archive.zip" | sha256sum --check
+          unzip -q "$gateway/archive.zip" -d "$gateway"
+          printf '%s  %s\n' "$(jq -er .pins.sha256 "$pin")" "$gateway/h2hc-linker" | sha256sum --check
+          printf '%s  %s\n' "$(jq -er .source_archive_sha256 "$pin")" "$gateway/h2hc-linker-source.tar.gz" | sha256sum --check
+          test "$(git -C source rev-parse HEAD)" = "$RELEASE_REVISION"
+          bundle="$RUNNER_TEMP/operator-release"
+          bash source/release/browser-alpha/build.sh game hwc "$OPERATOR_HOST_KEY" "$OPERATOR_NETWORK_SEED" \
+            "$gateway/h2hc-linker" "$bundle" "$gateway/pins.json"
+          manifest_sha=$(sha256sum "$bundle/release-manifest.json" | cut -d ' ' -f 1)
+          python3 source/release/browser-alpha/package.py verify "$bundle" --release-commit "$RELEASE_REVISION" \
+            --manifest-sha256 "$manifest_sha"
+          out="$RUNNER_TEMP/distribution"
+          mkdir "$out"
+          (cd "$bundle" && tar -czf "$out/imposter-operator.tar.gz" -- *)
+          archive_sha=$(sha256sum "$out/imposter-operator.tar.gz" | cut -d ' ' -f 1)
+          jq -n --arg revision "$RELEASE_REVISION" --arg manifest "$manifest_sha" --arg archive "$archive_sha" \
+            '{revision:$revision, manifest_sha256:$manifest, artifact_sha256:$archive}' > "$out/release-record.json"
+          cat "$out/release-record.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imposter-host-bound-operator-package
+          path: ${{ runner.temp }}/distribution
+          if-no-files-found: error
+          retention-days: 7
