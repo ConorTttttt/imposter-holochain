@@ -302,13 +302,13 @@ def install(base, config, args):
         activate_pointer(base, release)
     initialize_native(base, config, release)
     host.provision_units(base, config)
-    start(base, config)
+    start(base, config, timeout=300)
     change_admission(base, config, agent, "admit", "host")
     set_phase(base, installed=True)
     print("Host admitted. Return to the same browser profile to install the verified hApp and connect.")
 
 
-def start(base, config):
+def start(base, config, *, timeout=150):
     from diagnostics import await_ready
     release = pointer(base)
     check(release and release.name != BOOTSTRAP, "Finish host enrolment with imposter-server install before starting")
@@ -316,7 +316,7 @@ def start(base, config):
     host.ctl("reset-failed", host.target(config), *(host.role_unit(config, role) for role in host.service_names(config)),
              check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     host.ctl("start", host.target(config))
-    await_ready(base, config)
+    await_ready(base, config, timeout=timeout)
 
 
 def stop(config):

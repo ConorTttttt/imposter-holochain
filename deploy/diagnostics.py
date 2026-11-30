@@ -68,7 +68,9 @@ def probe_listeners(config):
     actual = {parts[3] for line in listeners.splitlines() if len(parts := line.split()) >= 4
               and parts[3].rsplit(":", 1)[-1] in set(map(str, ports))}
     allowed = expected | {f"[::1]:{port}" for port in ports}
-    check(expected <= actual <= allowed, "Gateway, movement and native admin listeners must be confined to loopback")
+    check(actual <= allowed, "Gateway, movement and native admin listeners must be confined to loopback")
+    if missing := expected - actual:
+        raise Error("Backend listener startup incomplete at " + ", ".join(sorted(missing)) + ". Check the service logs.")
 
 
 def probe_https(base, config, release, *, local=False):
