@@ -29,7 +29,8 @@ def main(base, role):
         os.environ["PATH"] = (base / "toolchain/native-path").read_text().strip() + ":/usr/bin:/bin"
         if role in ("native", "init-native"):
             native_command("run-native" if role == "native" else role, package, public,
-                           paths["native_authority_root"], authority_ports)
+                           paths["native_authority_root"], authority_ports,
+                           credential=sys.stdin.readline().rstrip("\n"))
             return
         dna = load(package / "release-manifest.json")["game"]["dna_hash"]
         if role == "native-status":

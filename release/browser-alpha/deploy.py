@@ -217,7 +217,7 @@ def authority_cells(dna, ports=DEFAULT_AUTHORITY_PORTS):
     return tuple(agents)
 
 
-def native_command(operation, release, public, root, ports=DEFAULT_AUTHORITY_PORTS):
+def native_command(operation, release, public, root, ports=DEFAULT_AUTHORITY_PORTS, *, credential=None):
     verify_native_cli()
     binding = root / ".imposter-authority.json"
     config = {
@@ -239,12 +239,23 @@ def native_command(operation, release, public, root, ports=DEFAULT_AUTHORITY_POR
         # Holochain persists app interfaces. Attaching the same ports on
         # every restart can fail and the authorities only need private admin.
         args = ["--force-admin-ports", ",".join(map(str, ports)), "run", "--all"]
-    password = getpass("Native authority Lair passphrase: ")
+    password = getpass("Native authority Lair passphrase: ") if credential is None else credential
     require(bool(password), "Native authority passphrase is required")
     env = {key: value for key, value in os.environ.items() if not key.startswith("H2HC_LINKER_")}
     os.umask(0o077)
-    subprocess.run(["hc", "sandbox", "--piped", *args], cwd=root, env=env,
-                   input=password + "\n", text=True, check=True)
+    command = ["hc", "sandbox", "--piped", *args]
+    if credential is None:
+        subprocess.run(command, cwd=root, env=env, input=password + "\n", text=True, check=True)
+    else:
+        with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace") as child:
+            child.stdin.write(password + "\n")
+            child.stdin.close()
+            for line in child.stdout:
+                if "lair-keystore connection_url" not in line:
+                    print(line.replace(password, "[redacted]"), end="", flush=True)
+            if code := child.wait():
+                raise subprocess.CalledProcessError(code, command)
     if operation == "init-native":
         require((root / ".hc").is_file(), "Native initialization did not create sandbox state")
         with binding.open("x") as target:
