@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CRISES, LIGHTS_PANEL, TASK_HOLD_MS, TUNING } from "../game/world.js";
-import { closedSabotageRooms, nearbySabotageRepair, sabotageAvailability, sabotageVision, type SabotageSnapshot } from "./sabotage.js";
+import { CRISES, DOORS, LIGHTS_PANEL, PLAYER_R, TASK_HOLD_MS, TUNING, moveWithin, wallsWith } from "../game/world.js";
+import { mapPointVisible } from "./map-view.js";
+import { closedSabotageRooms, nativeSampleTime, nearbySabotageRepair, sabotageAvailability, sabotageVision, type SabotageSnapshot } from "./sabotage.js";
 
 const snapshot: SabotageSnapshot = {
   lobby: "lobby", role_commit: "commit", sampled_at_ms: 1_000,
@@ -16,6 +17,21 @@ test("lockdown projection and control use the native deadlines", () => {
   assert.equal(sabotageAvailability(snapshot, { kind: "comms" }, 1_999), "2s");
   assert.equal(sabotageAvailability(snapshot, { kind: "comms" }, 3_000), "");
   assert.equal(sabotageAvailability(snapshot, { kind: "lights" }, 1_000), "Lights out");
+});
+
+test("a late native sample leaves only its remaining time for door occlusion and collision", () => {
+  const door = DOORS.find(({ room, wall }) => room === 0 && wall.ay === wall.by)!.wall;
+  const from = { x: (door.ax + door.bx) / 2, y: door.ay - PLAYER_R - 1 };
+  const to = { ...from, y: door.ay + PLAYER_R + 1 };
+  const late = { ...snapshot, sampled_at_ms: 2_450 };
+  const walls = (now: number) => wallsWith(closedSabotageRooms(late, nativeSampleTime(2_450n, 800, now)));
+  assert.equal(nativeSampleTime(2_450n, 800, 799), 2_450);
+  assert.equal(mapPointVisible(from, to, 110, walls(849)), false);
+  assert.equal(moveWithin(from.x, from.y, 0, 3, false, walls(849)).y, from.y);
+  assert.equal(mapPointVisible(from, to, 110, walls(850)), true);
+  assert.equal(moveWithin(from.x, from.y, 0, 3, false, walls(850)).y, from.y + 3);
+  const afterExpiry = { ...late, sampled_at_ms: 2_501 };
+  assert.deepEqual(closedSabotageRooms(afterExpiry, nativeSampleTime(afterExpiry.sampled_at_ms, 900, 900)), []);
 });
 
 test("lights use the desktop vision caps and ghosts retain full vision", () => {

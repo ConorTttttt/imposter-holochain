@@ -10,10 +10,10 @@ function proximity(from: Point, to: Point, range: number, map: BrowserMapView) {
 }
 
 export function voiceLevels(phase: "lobby" | "playing" | "meeting" | "ended", self: VoicePlayer,
-  players: VoicePlayer[], crewVision: number, impostorVision: number, role: 0 | 1 | null, map: BrowserMapView | null) {
+  players: VoicePlayer[], crewVision: number, impostorVision: number, map: BrowserMapView | null) {
   const levels = new Map<string, { receive: number; send: boolean }>();
   const lightsOut = Boolean(map?.lightsOut);
-  const range = sabotageVision(role === 1 ? impostorVision : crewVision, role, self.dead, lightsOut) ?? HEARING_RADIUS;
+  const range = map?.visionRadius ?? HEARING_RADIUS;
   const maxLivingRange = Math.max(sabotageVision(crewVision, 0, false, lightsOut) ?? HEARING_RADIUS,
     sabotageVision(impostorVision, 1, false, lightsOut) ?? HEARING_RADIUS);
   const local = map?.players.find(player => player.agent === self.agent);

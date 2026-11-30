@@ -10,7 +10,6 @@ type VoiceUpdate = {
   roleCommit: string | null;
   phase: "lobby" | "playing" | "meeting" | "ended";
   sign: SignMovement;
-  role: 0 | 1 | null;
   crewVision: number;
   impostorVision: number;
   players: VoicePlayer[];
@@ -53,7 +52,7 @@ export function mountBrowserVoice() {
     if (!selected || !voice) return;
     const self = selected.players.find(player => player.agent === selected?.identity);
     if (self) voice.policy(voiceLevels(selected.phase, self, selected.players,
-      selected.crewVision, selected.impostorVision, selected.role, map));
+      selected.crewVision, selected.impostorVision, map));
   }
 
   function render() {
@@ -176,7 +175,12 @@ export function mountBrowserVoice() {
       panel.hidden = !next;
       applyPolicy();
     },
-    map(sample: BrowserMapView) {
+    map(sample: BrowserMapView | null) {
+      if (!sample) {
+        map = null;
+        applyPolicy();
+        return;
+      }
       if (!selected || sample.lobby !== selected.lobby || sample.identity !== selected.identity ||
           sample.phase !== selected.phase || !sample.roleCommit || sample.roleCommit !== selected.roleCommit) return;
       map = sample;

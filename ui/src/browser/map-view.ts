@@ -19,6 +19,7 @@ export type BrowserMapView = {
   players: readonly MapParticipant[];
   walls: readonly Wall[];
   closedDoors: readonly Wall[];
+  lockdown: { sampledAt: number; nativeNow: number; doors: readonly { room: number; until_ms: number }[] } | null;
   lightsOut: boolean;
   visionRadius: number | null;
   occluded(from: Point, to: Point): boolean;

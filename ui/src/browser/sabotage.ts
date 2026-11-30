@@ -43,6 +43,10 @@ export function closedSabotageRooms(snapshot: SabotageSnapshot, now: number) {
   return snapshot.doors.filter((door) => door.until_ms > now).map((door) => door.room);
 }
 
+export function nativeSampleTime(sampledAt: number | bigint, receivedAt: number, now: number) {
+  return Number(sampledAt) + Math.max(0, now - receivedAt);
+}
+
 export function nearbySabotageRepair(snapshot: SabotageSnapshot, self: Point, walls: Wall[], now: number, vision: number | null = null) {
   const candidates = [];
   if (snapshot.crisis && snapshot.crisis.ends_at_ms > now) {
@@ -231,7 +235,7 @@ export function mountBrowserSabotage(panel: HTMLElement, canvas: HTMLCanvasEleme
     },
     tick(self: Point, walls: Wall[], dead: boolean, blocked: boolean, now: number, vision: number | null, inVent: boolean) {
       const snapshot = binding?.snapshot;
-      const nativeNow = snapshot ? snapshot.sampled_at_ms + Math.max(0, now - received) : 0;
+      const nativeNow = snapshot ? nativeSampleTime(snapshot.sampled_at_ms, received, now) : 0;
       const crisis = snapshot?.crisis;
       const expired = snapshot?.expired_crisis || crisis && nativeNow >= crisis.ends_at_ms;
       trigger.hidden = !snapshot || role !== 1 || !binding?.start;
@@ -272,7 +276,7 @@ export function mountBrowserSabotage(panel: HTMLElement, canvas: HTMLCanvasEleme
       return { atLights: near?.start === snapshot?.lights && !!near, atComms: near?.start === snapshot?.comms && !!near, progress: amount };
     },
     nativeTime(now: number) {
-      return binding ? binding.snapshot.sampled_at_ms + Math.max(0, now - received) : Date.now();
+      return binding ? nativeSampleTime(binding.snapshot.sampled_at_ms, received, now) : Date.now();
     },
   };
 }

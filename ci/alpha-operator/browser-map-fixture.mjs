@@ -35,7 +35,8 @@ const html = (await readFile(demo, "utf8")).split("const $ = id =>")[0] + `
     receive(message) { this.dispatchEvent(new MessageEvent('message', {data: JSON.stringify(message)})); }
   }
   window.WebSocket = FixtureSocket;
-  const map = imposterBrowserMap.mountBrowserMap();
+  let delivered;
+  const map = imposterBrowserMap.mountBrowserMap(sample => { delivered = sample; });
   const body = { key: 'Friend', death: [1], at: { x: 1210, y: 310 } };
   const state = { phase: 'playing', my_seat: 0, players, tasks: [{id:0}, {id:5}], my_tasks_done: [],
     tasks_done: 0, task_target: 4, player_count: 3, impostor_count: 1, bodies: [],
@@ -80,6 +81,7 @@ const html = (await readFile(demo, "utf8")).split("const $ = id =>")[0] + `
       if ('phase' in patch) state.phase = patch.phase;
       if ('lights' in patch) snapshot.lights = patch.lights;
       if ('doors' in patch) snapshot.doors = patch.doors;
+      if ('sampledAt' in patch) snapshot.sampled_at_ms = patch.sampledAt;
       if ('crewVision' in patch) state.settings.crew_vision = patch.crewVision;
       if ('dead' in patch) players[0].dead = patch.dead;
       if ('remoteDead' in patch) players[1].dead = patch.remoteDead;
@@ -89,6 +91,8 @@ const html = (await readFile(demo, "utf8")).split("const $ = id =>")[0] + `
     },
     remote(position) { sockets.at(-1).receive(position); },
     view() { const view = map.snapshot(); return {...view, occluded: undefined}; },
+    delivered() { return delivered && {...delivered, occluded: undefined}; },
+    occluded(from, to) { return map.snapshot().occluded(from, to); },
     scans: () => scans,
     frame() { return {labels: [...labels], minimap: minimap.slice()}; },
   };
@@ -120,6 +124,8 @@ try {
       };
       const frame = () => page.evaluate(() => fixture.frame());
       const view = () => page.evaluate(() => fixture.view());
+      const delivered = () => page.evaluate(() => fixture.delivered());
+      const bridgeOccluded = () => page.evaluate(() => fixture.occluded({x: 1200, y: 273}, {x: 1200, y: 315}));
       const labels = async (expected) => {
         const drawn = await frame();
         assert.deepEqual(drawn.labels, expected);
@@ -155,15 +161,20 @@ try {
       await set({bodies: true});
       assert.equal(await page.locator("#report-body").isVisible(), false); // out of reach
       await set({bodies: false});
-      await set({doors: [{room: 0, until_ms: Date.now() + 2500}]});
+      // A browser that observes the native start late gets only the remainder.
+      await set({sampledAt: 9_500, doors: [{room: 0, until_ms: 10_000}]});
       assert.ok((await view()).closedDoors.length);
+      assert.equal(await bridgeOccluded(), true);
       await labels(["Local"]);
-      await page.clock.runFor(2700);
-      await movePeer("Remote", 1200, 320);
+      await page.clock.runFor(430);
       assert.equal((await view()).closedDoors.length, 0);
+      assert.equal(await bridgeOccluded(), false);
       await labels(["Local", "Remote"]);
       await movePeer("Remote", 1340, 200, true);
       await labels(["Local"]);
+      assert.equal((await delivered()).players[1].inVent, true);
+      await page.clock.runFor(3_500);
+      assert.deepEqual((await delivered()).players[1], {agent: "Remote", dead: false, position: null, inVent: false});
       await set({remoteDead: true});
       await movePeer("Remote", 1340, 200);
       await labels(["Local"]);
@@ -220,12 +231,15 @@ try {
       assert.equal((await view()).players[0].inVent, true);
       await set({phase: "meeting"});
       assert.equal((await view()).players[0].inVent, false);
+      assert.equal((await delivered()).phase, "meeting");
+      assert.ok((await delivered()).players.every(player => player.position === null && !player.inVent));
       await set({phase: "playing"});
       assert.equal((await view()).players[0].inVent, false);
       assert.deepEqual((await view()).players[0].position, {x: 390, y: 540});
       await hold("f", 25);
       await set({dead: true});
       assert.equal((await view()).players[0].inVent, false);
+      assert.equal((await delivered()).players[0].dead, true);
       assert.equal(await page.locator("#use-vent").isVisible(), false);
 
       await page.setViewportSize({width: 360, height: 720});
