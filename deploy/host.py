@@ -187,7 +187,9 @@ def install_apt(missing):
           "An apt service policy already exists. Install missing Caddy/coturn packages using that policy, then resume.")
     env = {**SAFE_ENV, **proxy_environment(), "DEBIAN_FRONTEND": "noninteractive",
            "NEEDRESTART_MODE": "l"}
-    command(["apt-get", "update"], env=env)
+    apt = ["apt-get", "-o", "Acquire::Retries=3", "-o", "Acquire::http::Timeout=25",
+           "-o", "Acquire::https::Timeout=25"]
+    command([*apt, "update"], env=env)
     apt_simulate(missing)
     # Ubuntu packages normally start their default units on install. Prevent
     # those units from claiming existing listener addresses before setup.
@@ -198,7 +200,7 @@ def install_apt(missing):
             created = True
             with os.fdopen(fd, "w") as stream:
                 stream.write('#!/bin/sh\ncase "$1" in caddy|caddy.service|coturn|coturn.service) exit 101;; esac\nexit 0\n')
-        command(["apt-get", "install", "-y", "--no-remove",
+        command([*apt, "install", "-y", "--no-remove",
                  "-o", "Dpkg::Options::=--force-confold", *missing], env=env)
     finally:
         if created:

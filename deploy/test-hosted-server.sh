@@ -17,7 +17,7 @@ record="$distribution/release-record.json"
 export PYTHONDONTWRITEBYTECODE=1
 
 setup_nix=$(cd "$game" && nix develop --no-write-lock-file --command bash -ec 'command -v kitsune2-bootstrap-srv')
-printf '%s hosted-game.test hosted-gateway.test hosted-bootstrap.test game-lab.test gateway-lab.test\n' "$bind" | sudo tee -a /etc/hosts >/dev/null
+printf '%s hosted-bootstrap.test game-lab.test gateway-lab.test\n' "$bind" | sudo tee -a /etc/hosts >/dev/null
 
 # Run the pinned Kitsune HTTPS and QUIC relay with an isolated test CA.
 openssl req -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -x509 -days 1 \
@@ -36,6 +36,7 @@ sudo systemd-run --unit=imposter-hosted-test-kitsune --uid="$(id -un)" --setenv=
 
 python3 - "$work" "$bind" "$record" "$proof" <<'PY'
 import json
+import re
 import sys
 from pathlib import Path
 work = Path(sys.argv[1])
@@ -43,6 +44,8 @@ pin = json.loads(Path(sys.argv[3]).read_text())
 proof = json.loads(Path(sys.argv[4]).read_text())
 plan = json.loads(Path("deploy/config.example.json").read_text())
 assert proof["origin"] == "https://game-lab.test:27443"
+assert re.fullmatch(r"[0-9a-f]{64}", proof["nonce"])
+assert re.fullmatch(r"uhCAk[A-Za-z0-9_-]{48}\.[A-Za-z0-9+/]{86}==", proof["proof"])
 plan.update(name="hosted-test", directory="/srv/imposter-hosted-test", bind=sys.argv[2],
             frontend_origin=proof["origin"], gateway_origin="https://gateway-lab.test:27444",
             bootstrap_url="https://hosted-bootstrap.test:27445", relay_url="https://hosted-bootstrap.test:27445",
