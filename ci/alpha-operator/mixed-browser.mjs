@@ -1,5 +1,5 @@
 /** Exercise stock, installed HWC through the operator UI and its restricted own-role read. */
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {closeSync, openSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -20,6 +20,11 @@ let reportPath;
 let stage = 'CONFIGURATION';
 const browsers = [];
 let relayProcess;
+
+function installedRunner(config, ...args) {
+  return execFileSync('sudo', ['python3', '-I', config.installedRunner, ...args],
+    {encoding: 'utf8', timeout: 20000}).trim();
+}
 
 async function stopFixtureRelay() {
   if (!relayProcess || relayProcess.exitCode !== null || relayProcess.signalCode !== null) return;
@@ -111,6 +116,13 @@ async function connect(browser, label) {
 async function setup(browser, label) {
   await openSetup(browser, label);
   return connect(browser, label);
+}
+
+async function approveInstalledSite(browser, label) {
+  await openSetup(browser, label);
+  const approval = browser.approveSite();
+  await Promise.all([approval, until(() => tap(browser, 'connect'), 15000)]);
+  return until(() => browser.evaluate(() => document.getElementById('public-key')?.value), 28000);
 }
 
 function game(browser, fn, payload = null) {
@@ -430,6 +442,23 @@ async function main(config, command) {
   else
     requireCheck(config.frontend.startsWith('https://') && !config.fixtureSpki);
   report.mode = config.mode;
+  if (command === 'installed-enrol') {
+    requireCheck(config.mode === 'operator' && config.installedRunner);
+    const browser = await launchChromium(config, config.profiles[0]);
+    browsers.push(browser);
+    await step('INSTALLED_ORIGIN_HOST_SIGNATURE', async () => {
+      const key = await approveInstalledSite(browser, 'CHROMIUM_HOST');
+      requireCheck(publicKey.test(key));
+      await browser.click('button:text-is("Copy signed host identity")');
+      const proof = await until(() => browser.evaluate(() =>
+        document.querySelector('[aria-label="Signed public host identity"]').value));
+      requireCheck(proof.startsWith(key + '.') && /^[A-Za-z0-9+/]{86}==$/.test(proof.split('.')[1]));
+      writeFileSync(config.hostFile, proof + '\n', {mode: 0o600, flag: 'wx'});
+    });
+    report.status = 'ENROLMENT_VERIFIED';
+    save();
+    return;
+  }
   if (command === 'bootstrap') {
     requireCheck(config.mode === 'fixture');
     const host = await launchChromium(config, config.profiles[0]);
@@ -440,7 +469,7 @@ async function main(config, command) {
     writeFileSync(config.hostFile, key + '\n', {mode: 0o600, flag: 'wx'});
     return;
   }
-  requireCheck(['preflight', 'round'].includes(command));
+  requireCheck(['preflight', 'round', 'lobby'].includes(command));
   const fixture = config.mode === 'fixture';
   if (fixture) await step('NATIVE_MOVEMENT_RELAY_READY', () => startFixtureRelay(config));
   const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
@@ -453,7 +482,7 @@ async function main(config, command) {
     if (config.acceptanceSuite === 'combined') browsers.push(await launchChromium(config, config.profiles[4]));
   });
   let preinstalled;
-  if (config.mode === 'operator') {
+  if (config.mode === 'operator' && !config.installedRunner) {
     preinstalled = await step('EXISTING_OPERATOR_HAPP_AND_BOUND_HOST', async () => {
       const expected = await Promise.all(browsers.map(async (browser, index) => {
         await openSetup(browser, profileLabels[index]);
@@ -466,8 +495,11 @@ async function main(config, command) {
     await step('OPERATOR_GATEWAY_ADMISSION', () => checkOperatorAdmission(config.admissionDb, preinstalled));
   }
   const agents = await step('DISTINCT_LAIR_IDENTITIES_AND_BOUND_HOST', async () => {
-    const agents = await Promise.all(browsers.map((browser, index) =>
-      preinstalled ? connect(browser, profileLabels[index]) : setup(browser, profileLabels[index])));
+    const agents = await Promise.all(browsers.map((browser, index) => {
+      if (preinstalled) return connect(browser, profileLabels[index]);
+      if (config.installedRunner && index) return approveInstalledSite(browser, profileLabels[index]);
+      return setup(browser, profileLabels[index]);
+    }));
     requireCheck(agents.every(agent => publicKey.test(agent)) && new Set(agents).size === profileLabels.length);
     requireCheck(agents[0] === config.host, 'HOST_PROFILE_DOES_NOT_MATCH_DEPLOYMENT');
     if (preinstalled)
@@ -477,6 +509,11 @@ async function main(config, command) {
   if (config.mode === 'fixture') {
     await step('TEMPORARY_GATEWAY_ADMISSION', async () => {
       for (const [index, agent] of agents.entries()) await allow(config, 'POST', agent, index === 0);
+      await Promise.all(browsers.map(browser => until(() => tap(browser, 'provision'), 40000)));
+    });
+  } else if (config.installedRunner) {
+    await step('INSTALLER_GUEST_ADMISSION_AND_HAPP_PROVISIONING', async () => {
+      for (const agent of agents.slice(1)) installedRunner(config, 'admit', agent);
       await Promise.all(browsers.map(browser => until(() => tap(browser, 'provision'), 40000)));
     });
   } else {
@@ -491,6 +528,10 @@ async function main(config, command) {
     await Promise.all(browsers.map(browser => until(() => session(browser, config.gateway), 90000)));
   });
   await step(fixture ? 'ALL_FIXTURE_DNA_REGISTRATIONS' : 'ALL_OPERATOR_DNA_REGISTRATIONS', async () => {
+    if (config.installedRunner) {
+      await until(async () => installedRunner(config, 'registered', config.dna, ...agents) === 'ready', 30000);
+      return;
+    }
     const {DatabaseSync} = await import('node:sqlite');
     const db = new DatabaseSync(fixture ? config.fixtureAdmissionDb : config.admissionDb, {readOnly: true});
     try {
@@ -509,7 +550,7 @@ async function main(config, command) {
       states.forEach((state, index) => checkUnusedOperatorGame(state, agents[index]));
     });
   }
-  if (command === 'round') {
+  if (command !== 'preflight') {
     const accept = config.acceptanceSuite === 'combined'
       ? (await import('./browser-complete-acceptance.mjs')).acceptCompleteBrowserGameplay
       : ['kills', 'map'].includes(config.acceptanceSuite)
@@ -519,6 +560,12 @@ async function main(config, command) {
       : acceptRepeatableBrowserLobbies;
     const checks = {
       agents, browsers, dna: config.dna, step, until,
+      installedStage: config.installedRunner ? command : null,
+      recordMeasurement(name, value) {
+        report.measurements ??= {};
+        report.measurements[name] = value;
+        save();
+      },
       fourPlayer: ['four-player', 'voice-four'].includes(config.acceptanceSuite),
       mapOnly: config.acceptanceSuite === 'map',
       interruptRelay: fixture ? async observeOutage => {
@@ -558,7 +605,7 @@ async function main(config, command) {
     }
     await accept(checks);
   }
-  report.status = command === 'round'
+  report.status = command === 'lobby' ? 'LOBBY_VERIFIED' : command === 'round'
     ? {sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
       unified: 'REPEATABLE_ROUNDS_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED', map: 'MEDBAY_ROUND_VERIFIED',
       combined: 'COMPLETE_ROUNDS_VERIFIED', voice: 'THREE_PLAYER_VOICE_VERIFIED', 'voice-four': 'FOUR_PLAYER_VOICE_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'

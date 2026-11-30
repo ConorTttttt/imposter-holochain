@@ -80,7 +80,8 @@ function matchesRoster(snapshot, agents) {
     && agents.every(agent => snapshot.players.some(player => hash(player.key) === agent));
 }
 
-export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false, voice = null}) {
+export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect,
+  interruptRelay, fourPlayer = false, voice = null, installedStage = null, recordMeasurement}) {
   const [, guestA, guestB] = browsers;
   let host = browsers[0], firefox = browsers[3];
   const seatCount = fourPlayer ? 4 : 3;
@@ -236,6 +237,35 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     });
     await voice?.results(prefix, memberIndexes);
     return {commit, root, final};
+  }
+
+  if (installedStage) {
+    const lobby = await step('INSTALLED_HOST_LOBBY_CREATED', () => uiAction(host, 'create-lobby', 'create'));
+    const created = performance.now();
+    const {code} = await waitRoster(host, lobby, [0]);
+    await step('INSTALLED_CHROMIUM_GUEST_READ_EXACT_LOBBY', async () => {
+      const counts = {wasmInstantiation: 0, recordMissing: 0, otherError: 0};
+      try {
+        await until(async () => {
+          const {result, error} = await game(guestA, 'get_browser_game_state', raw(lobby));
+          if (error?.includes('Failed to instantiate WASM module')) counts.wasmInstantiation++;
+          else if (error?.includes('must_get_valid_record: Record not found')) counts.recordMissing++;
+          else if (error) counts.otherError++;
+          return result?.phase === 'lobby' && result.code === code && matchesRoster(result, [agents[0]]);
+        });
+        recordMeasurement('hostCreateToChromiumObservationMs', Math.round(performance.now() - created));
+      } finally {
+        recordMeasurement('chromiumLobbyReadErrors', counts);
+      }
+    });
+    await step('INSTALLED_CHROMIUM_GUEST_JOINED', () => join(1, lobby, code, [0, 1]));
+    if (installedStage === 'lobby') return;
+    await step('INSTALLED_FIREFOX_GUEST_JOINED', () => join(3, lobby, code, [0, 1, 3]));
+    const {final} = await play('INSTALLED_GAME', lobby, [0, 1, 3]);
+    await step('INSTALLED_THREE_PLAYER_TERMINAL_RESULT', async () => {
+      for (const row of final) assert.deepEqual(row, final[0]);
+    });
+    return;
   }
 
   if (fourPlayer) {

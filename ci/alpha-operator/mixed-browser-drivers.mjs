@@ -1,6 +1,7 @@
 import {createRequire} from 'node:module';
 import {realpathSync} from 'node:fs';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 
 export async function launchChromium(config, profile) {
   const require = createRequire(join(config.hwc, 'package.json'));
@@ -23,6 +24,11 @@ export async function launchChromium(config, profile) {
     navigate: path => page.goto(config.frontend + path, {waitUntil: 'domcontentloaded'}),
     evaluate: (fn, arg) => page.evaluate(fn, arg),
     click: selector => page.locator(selector).click(),
+    async approveSite() {
+      const popup = await context.waitForEvent('page', {timeout: 20000});
+      await popup.waitForURL('chrome-extension://**/popup/authorize.html**');
+      await popup.getByRole('button', {name: 'Approve', exact: true}).click();
+    },
     async holdKey(key, duration) {
       await page.keyboard.down(key);
       try {
@@ -101,6 +107,30 @@ export async function launchFirefox(config, profile) {
           using: 'css selector', value: selector,
         });
         await call('POST', '/element/' + element + '/click', {});
+      },
+      async approveSite() {
+        const original = await call('GET', '/window');
+        const stop = Date.now() + 20000;
+        try {
+          do {
+            for (const handle of await call('GET', '/window/handles')) {
+              if (handle === original) continue;
+              await call('POST', '/window', {handle});
+              if (!/^moz-extension:\/\/[^/]+\/popup\/authorize\.html\b/.test(await call('GET', '/url'))) continue;
+              const approved = await call('POST', '/execute/sync', {args: [], script: `
+                const button = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === 'Approve');
+                if (!button) return false;
+                setTimeout(() => button.click(), 0);
+                return true;
+              `});
+              if (approved) return;
+            }
+            await delay(200);
+          } while (Date.now() < stop);
+          throw Error('Firefox site approval popup did not become ready');
+        } finally {
+          await call('POST', '/window', {handle: original});
+        }
       },
       async holdKey(key, duration) {
         const value = key === 'Enter' ? '\uE007' : key;

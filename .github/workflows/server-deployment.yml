@@ -23,6 +23,11 @@ on:
         description: Build for a new runner-local Chromium HWC profile and exercise the full installed stack
         type: boolean
         default: false
+      installed_multiplayer:
+        description: Run staged multiplayer on a freshly installed GitHub-hosted Ubuntu server
+        type: choice
+        default: 'off'
+        options: ['off', 'preflight', 'lobby', 'round']
       stage_reviewed_gateway:
         description: Copy the pinned gateway artifact to its versioned draft release
         type: boolean
@@ -118,7 +123,7 @@ jobs:
           node deploy/test-enrol.mjs hwc-enrolment
 
   operator-package:
-    if: github.event_name == 'workflow_dispatch' && (inputs.disposable_install || inputs.host_key != '' || inputs.network_seed != '')
+    if: github.event_name == 'workflow_dispatch' && (inputs.installed_multiplayer != 'off' || inputs.disposable_install || inputs.host_key != '' || inputs.network_seed != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -160,8 +165,28 @@ jobs:
         with:
           path: installer-checks
           persist-credentials: false
+      - uses: browser-actions/setup-firefox@v1
+        if: inputs.installed_multiplayer != 'off'
+        id: acceptance-firefox
+        with:
+          firefox-version: '144.0.2'
+      - name: Prepare genuine installed browser profiles
+        if: inputs.installed_multiplayer != 'off'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -z "$OPERATOR_HOST_KEY$OPERATOR_NETWORK_SEED"
+          gh release download v0.36.0 -R mozilla/geckodriver -p geckodriver-v0.36.0-linux64.tar.gz -D "$RUNNER_TEMP"
+          printf '%s  %s\n' 0bde38707eb0a686a20c6bd50f4adcc7d60d4f73c60eb83ee9e0db8f65823e04 "$RUNNER_TEMP/geckodriver-v0.36.0-linux64.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/geckodriver-v0.36.0-linux64.tar.gz" -C "$RUNNER_TEMP" geckodriver
+          sudo apt-get update
+          sudo apt-get install -y libnss3-tools
+          unset GH_TOKEN
+          bash source/release/browser-alpha/build-extension.sh hwc
+          (cd hwc && npx --no-install playwright install --with-deps chromium)
       - name: Enrol a disposable runner-local Chromium host
-        if: inputs.disposable_install
+        if: inputs.disposable_install && inputs.installed_multiplayer == 'off'
         run: |
           test -z "$OPERATOR_HOST_KEY$OPERATOR_NETWORK_SEED"
           bash source/release/browser-alpha/build-extension.sh hwc
@@ -171,11 +196,6 @@ jobs:
           OPERATOR_HOST_KEY=$(jq -er '.proof | split(".")[0]' "$proof")
           printf 'OPERATOR_HOST_KEY=%s\nOPERATOR_NETWORK_SEED=g1.%s.%s\n' \
             "$OPERATOR_HOST_KEY" "$OPERATOR_HOST_KEY" "$(openssl rand -hex 16)" >> "$GITHUB_ENV"
-      - name: Check the release build inputs
-        run: |
-          [[ $RELEASE_REVISION =~ ^[0-9a-f]{40}$ ]]
-          [[ $OPERATOR_HOST_KEY =~ ^uhCAk[A-Za-z0-9_-]{48}$ ]]
-          [[ $OPERATOR_NETWORK_SEED =~ ^g1\.$OPERATOR_HOST_KEY\.[0-9a-f]{32}$ ]]
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -185,6 +205,15 @@ jobs:
             trusted-public-keys = holochain-ci.cachix.org-1:5IUSkZc0aoRS53rfkvH9Kid40NpyjwCMCzwRTXy+QN8= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
             max-jobs = 2
             cores = 2
+      - name: Enrol the host at the installed server origin
+        if: inputs.installed_multiplayer != 'off'
+        working-directory: installer-checks
+        run: bash deploy/test-installed-multiplayer.sh prepare "$GITHUB_WORKSPACE/hwc"
+      - name: Check the release build inputs
+        run: |
+          [[ $RELEASE_REVISION =~ ^[0-9a-f]{40}$ ]]
+          [[ $OPERATOR_HOST_KEY =~ ^uhCAk[A-Za-z0-9_-]{48}$ ]]
+          [[ $OPERATOR_NETWORK_SEED =~ ^g1\.$OPERATOR_HOST_KEY\.[0-9a-f]{32}$ ]]
       - name: Verify the reviewed gateway artifact and build for the supplied host
         env:
           GH_TOKEN: ${{ github.token }}
@@ -201,6 +230,8 @@ jobs:
           test "$(git -C source rev-parse HEAD)" = "$RELEASE_REVISION"
           unset GH_TOKEN
           bundle="$RUNNER_TEMP/operator-release"
+          mkdir -p "$RUNNER_TEMP/installed-evidence"
+          /usr/bin/time -f 'elapsed_seconds=%e peak_rss_kib=%M cpu=%P' -o "$RUNNER_TEMP/installed-evidence/release-build-resources.txt" \
           bash source/release/browser-alpha/build.sh game hwc "$OPERATOR_HOST_KEY" "$OPERATOR_NETWORK_SEED" \
             "$gateway/h2hc-linker" "$bundle" "$gateway/pins.json"
           manifest_sha=$(sha256sum "$bundle/release-manifest.json" | cut -d ' ' -f 1)
@@ -214,6 +245,7 @@ jobs:
             '{revision:$revision, manifest_sha256:$manifest, artifact_sha256:$archive}' > "$out/release-record.json"
           cat "$out/release-record.json"
       - name: Verify both native authorities and persistent restart on disposable Ubuntu
+        if: inputs.installed_multiplayer == 'off'
         working-directory: game
         run: |
           archive="$RUNNER_TEMP/operator-release"
@@ -222,21 +254,21 @@ jobs:
             "$GITHUB_WORKSPACE/installer-checks/ci/alpha-operator/native-smoke.py" \
             "$archive" "$RELEASE_REVISION" "$RUNNER_TEMP/distribution/native-checks.json" "$manifest_sha"
       - uses: actions/upload-artifact@v4
-        if: '!inputs.disposable_install'
+        if: ${{ !inputs.disposable_install && inputs.installed_multiplayer == 'off' }}
         with:
           name: imposter-host-bound-operator-package
           path: ${{ runner.temp }}/distribution
           if-no-files-found: error
           retention-days: 7
       - name: Verify the installed server and live backup and restore
-        if: inputs.disposable_install
+        if: inputs.disposable_install && inputs.installed_multiplayer == 'off'
         env:
           IMPOSTER_DISPOSABLE_UBUNTU: '1'
         working-directory: installer-checks
         run: |
           bash deploy/test-hosted-server.sh "$RUNNER_TEMP/distribution" "$GITHUB_WORKSPACE/game" "$RUNNER_TEMP/disposable-proof.json"
       - name: Installed server diagnostics
-        if: failure() && inputs.disposable_install
+        if: failure() && inputs.disposable_install && inputs.installed_multiplayer == 'off'
         run: |
           sudo systemctl list-units 'imposter-hosted-test-*' --all --no-pager
           for role in gateway native relay proxy kitsune; do
@@ -244,3 +276,17 @@ jobs:
             echo "Initial journal for $unit"
             sudo journalctl -u "$unit" --no-pager | sed -n '1,60p'
           done
+      - name: Exercise the installed systemd services with stock browsers
+        if: inputs.installed_multiplayer != 'off'
+        working-directory: installer-checks
+        env:
+          ACCEPTANCE_STAGE: ${{ inputs.installed_multiplayer }}
+          FIREFOX_BIN: ${{ steps.acceptance-firefox.outputs.firefox-path }}
+        run: bash deploy/test-installed-multiplayer.sh "$ACCEPTANCE_STAGE" "$GITHUB_WORKSPACE/hwc"
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.installed_multiplayer != 'off'
+        with:
+          name: installed-multiplayer-stage-evidence
+          path: ${{ runner.temp }}/installed-evidence/
+          if-no-files-found: warn
+          retention-days: 14
