@@ -157,6 +157,8 @@ def install_plan(args):
         if not existing_target:
             settings.check_ports(config, proxy=not existing_proxy)
     args.revision = config["revision"]
+    if missing:
+        print("Missing package candidates will be resolved against refreshed signed Ubuntu metadata before installation.")
     print(json.dumps({"plan": config, "existing_managed": marker.is_file(), "missing_ubuntu_packages": missing},
                      indent=2, sort_keys=True))
     if not args.dry_run:

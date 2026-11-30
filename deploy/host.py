@@ -74,12 +74,10 @@ def check_host(config, *, install_dependencies):
         probe = subprocess.run(["dpkg-query", "-W", "-f=${Status}", package], capture_output=True, text=True)
         return probe.returncode == 0 and probe.stdout == "install ok installed"
     missing = [p for p in packages if not installed(p)]
-    if missing:
-        # Fresh cloud images may need apt-get update before simulation can resolve candidates.
-        if Path("/var/lib/apt/lists").is_dir() and any(Path("/var/lib/apt/lists").glob("*Packages*")):
-            apt_simulate(missing)
-        if install_dependencies:
-            install_apt(missing)
+    if missing and install_dependencies:
+        # Signed metadata is often stale or partial on fresh cloud images.
+        # Resolve package compatibility against refreshed lists before installing anything.
+        install_apt(missing)
     config_dir = base / "config"
     if config["tls"] == "files" and not (config_dir / "tls.crt").is_file():
         for key in ("certificate", "key"):
@@ -247,6 +245,7 @@ def install_entrypoint(base, config):
 
 def shell_as(user, home, base, args, **kwargs):
     env = {**SAFE_ENV, "HOME": str(home), "USER": user, "LOGNAME": user,
+           "NODE_EXTRA_CA_CERTS": "/etc/ssl/certs/ca-certificates.crt",
            "PATH": str(base / "toolchain/node/bin") + ":" + SAFE_ENV["PATH"],
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
            "PYTHONDONTWRITEBYTECODE": "1"}
