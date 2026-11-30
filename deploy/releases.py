@@ -251,6 +251,11 @@ def acquire(args, destination):
                   "Use an immutable release asset URL from this GitHub repository")
             download(url, archive, args.artifact_sha256)
         unpack(archive, destination)
+    gateway = destination / "backend/h2hc-linker-linux-x86_64"
+    if gateway.is_file():
+        # ZIP publishers often omit Unix modes. The verifier still checks the
+        # pinned executable bytes before any process can run this package.
+        gateway.chmod(0o755)
     return package_verify(destination, args.revision, args.manifest_sha256)
 
 
