@@ -31,7 +31,7 @@ function exactView(browser, lobby, commit, member) {
   }, {lobby: raw(lobby), commit: commit ? raw(commit) : null, member});
 }
 
-export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step, until}) {
+export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step, until, voiceMeasurements}) {
   assert.equal(browsers.length, 5, 'The replacement must have its own installed HWC profile');
   assert.equal(new Set(agents).size, 5, 'Lair identities must be distinct');
 
@@ -142,6 +142,34 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     await until(async () => (await audio(browser))?.mic === active, 15000);
   }
 
+  async function waveform(index, accept, timeout = 15000) {
+    const samples = [];
+    return until(async () => {
+      const view = await audio(browsers[index]);
+      if (!view?.audioRunning || view.peers.length !== 3) return null;
+      const peer = view.peers.reduce((loudest, current) => current.rms > loudest.rms ? current : loudest);
+      if (!accept(peer.rms)) {
+        samples.length = 0;
+        return null;
+      }
+      samples.push(peer);
+      if (samples.length < 3) return null;
+      const first = samples.shift();
+      const packetDelta = peer.received - first.received;
+      if (packetDelta <= 0) return null;
+      return {rms: Number(samples.concat(first).map(sample => sample.rms).sort((a, b) => a - b)[1].toFixed(5)),
+        packetDelta, payloadBytes: peer.bytesReceived - first.bytesReceived};
+    }, timeout);
+  }
+
+  function senderCount(index, count) {
+    return until(() => browsers[index].evaluate(count => {
+      const peers = window.gameplayVoiceConnections.filter(peer => peer.connectionState === 'connected');
+      return peers.length === 3 &&
+        peers.flatMap(peer => peer.getSenders()).filter(sender => sender.track?.kind === 'audio').length === count;
+    }, count), 15000);
+  }
+
   async function audible(index, peerCount) {
     const sample = () => until(async () => {
       const view = await audio(browsers[index]);
@@ -184,6 +212,15 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     await Promise.all(browsers.map(browser => until(() => browser.evaluate(() =>
       window.holochain?.isWebConductor === true && document.getElementById('connection-state').dataset.status === 'ready'))));
     await Promise.all(browsers.map((browser, index) => prepareMovement(browser, names[index])));
+    await Promise.all(browsers.map(browser => browser.evaluate(() => {
+      const connections = [];
+      const original = RTCPeerConnection.prototype.setRemoteDescription;
+      RTCPeerConnection.prototype.setRemoteDescription = function (...args) {
+        if (!connections.includes(this)) connections.push(this);
+        return original.apply(this, args);
+      };
+      window.gameplayVoiceConnections = connections;
+    })));
     await host.evaluate(() => { document.getElementById('player-count').value = '4'; });
   });
 
@@ -193,9 +230,23 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     await Promise.all(firstSeats.map(enableVoice));
     for (const index of firstSeats) assert.equal((await audio(browsers[index])).mic, false);
   });
-  const first = await step('COMPLETE_FIRST_EXACT_COMMIT_AND_PRIVATE_ROLES', () => start(lobby));
+  let first = await step('COMPLETE_FIRST_EXACT_COMMIT_AND_PRIVATE_ROLES', () => start(lobby));
+  // Native role assignment is random. End a host-impostor draw by crew tasks
+  // and redraw through a new native Lobby, as the guest kill fixture does.
+  for (let attempt = 1; first.impostor === 0 && attempt < 8; attempt++) {
+    const previous = first;
+    first = await step('COMPLETE_GUEST_IMPOSTOR_REDRAW_' + attempt, async () => {
+      await Promise.all(previous.crew.map(index => until(async () =>
+        (await state(index, previous.lobby)).my_tasks_done.includes(0) ||
+        !!await native(browsers[index], 'complete_browser_console', {lobby: raw(previous.lobby), task_id: 0}))));
+      await everybody(previous, view => view.phase === 'ended' && view.result?.outcome === 'crew_win');
+      return start(await openLobby(firstSeats, previous));
+    });
+  }
+  assert.notEqual(first.impostor, 0, 'A guest must receive the verified native impostor role');
+  await Promise.all(firstSeats.map(enableVoice));
   const {impostor} = first;
-  const victim = first.crew.find(index => index !== 0);
+  const victim = first.crew.includes(3) ? 3 : first.crew.find(index => index !== 0);
   const [reporter, worker] = first.crew.filter(index => index !== victim);
   const living = firstSeats.filter(index => index !== victim);
 
@@ -212,36 +263,29 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
       move(impostor, [[0, 1060], [1, 230]]),
     ]);
     await microphone(impostor, true);
-    await audible(victim, 3);
+    voiceMeasurements.near = await waveform(victim, rms => rms > 0.01);
+    await move(impostor, [[0, 1140]]);
+    voiceMeasurements.fading = await waveform(victim, rms => rms > 0.003 && rms < voiceMeasurements.near.rms * 0.85);
     await move(impostor, [[0, 1380]]);
     await quiet(victim, 3);
-    await move(impostor, [[0, 1130]]);
-    await audible(victim, 3);
   });
 
-  await step('COMPLETE_NATIVE_LIGHTS_NARROW_LIVE_CREW_AUDIO', async () => {
-    await sabotage(first, {kind: 'lights'});
-    await everybody(first, view => Boolean(view.browser_sabotage.lights), 30000);
-    await until(async () => (await text(victim, 'sabotage-warning')).includes('Lights out'));
-    await quiet(victim, 3);
-    await move(impostor, [[0, 1060]]);
-    await audible(victim, 3);
-  });
+  await step('COMPLETE_STATIC_WALL_AND_NATIVE_DOOR_CHANGE_DECODED_AUDIO', async () => {
+    await Promise.all([
+      move(victim, [[0, 1200], [1, 270]]),
+      move(impostor, [[0, 1200], [1, 340]]),
+      move(reporter, [[0, 1200], [1, 273]]),
+    ]);
+    const clear = await waveform(victim, rms => rms > 0.01);
+    voiceMeasurements.openDoor = clear;
+    await move(victim, [[1, 218]]);
+    const clearAtDistance = await waveform(victim, rms => rms > 0.005 && rms < clear.rms * 0.85);
+    voiceMeasurements.clearAtWallDistance = clearAtDistance;
+    await move(victim, [[1, 270], [0, 1100]]);
+    voiceMeasurements.wall = await waveform(victim, rms => rms > 0.001 && rms < clearAtDistance.rms * 0.55);
+    await move(victim, [[0, 1200]]);
+    await waveform(victim, rms => rms > clear.rms * 0.75);
 
-  await step('COMPLETE_LIVE_VENT_OCCUPANCY_BLOCKS_PLAYBACK_UNTIL_EXIT', async () => {
-    await move(impostor, [[0, 1000], [1, 252]]);
-    await audible(victim, 3);
-    await until(() => tap(browsers[impostor], 'use-vent'));
-    await until(async () => (await text(impostor, 'use-vent')).startsWith('Leave maintenance'));
-    await until(async () => await position(victim, impostor) === null);
-    await quiet(victim, 3);
-    await until(() => tap(browsers[impostor], 'use-vent'));
-    await until(async () => (await text(impostor, 'use-vent')).startsWith('Enter maintenance'));
-    await audible(victim, 3);
-  });
-
-  await step('COMPLETE_NATIVE_LOCKDOWN_COLLIDES_AND_REOPENS', async () => {
-    await move(reporter, [[0, 1200], [1, 273]]);
     const browser = browsers[reporter];
     const door = await observeLockdown(browser, names[reporter]);
     await until(async () => (await door())?.closed === false);
@@ -254,12 +298,51 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     await browser.holdKey('s', 450);
     const blocked = await door();
     assert(blocked?.closed && blocked.y >= 284 && blocked.y <= 290, 'Closed bridge door stops movement');
+    voiceMeasurements.closedDoor = await waveform(victim, rms => rms > clear.rms * 0.12 && rms < clear.rms * 0.52, 6500);
+    assert((await door())?.closed, 'The closed-door waveform must be sampled before reopening');
     await everybody(first, view => view.browser_sabotage.doors.length === 0, 15000);
     await until(async () => (await door())?.closed === false);
+    voiceMeasurements.reopenedDoor = await waveform(victim, rms => rms > clear.rms * 0.75);
     await browser.holdKey('s', 450);
-    const reopened = await door();
-    assert(reopened && !reopened.closed && reopened.y > 312, 'The same bridge doorway is traversable after expiration');
-    await move(reporter, [[1, 230], [0, 1120]]);
+    assert((await door())?.y > 312, 'The same bridge doorway is traversable after expiration');
+    await Promise.all([
+      move(reporter, [[1, 230], [0, 1120]]),
+      move(impostor, [[1, 230], [0, 1130]]),
+      move(victim, [[1, 230], [0, 1030]]),
+    ]);
+    voiceMeasurements.beforeLights = await waveform(victim, rms => rms > 0.003);
+  });
+
+  await step('COMPLETE_NATIVE_LIGHTS_NARROW_LIVE_CREW_AUDIO', async () => {
+    await sabotage(first, {kind: 'lights'});
+    await everybody(first, view => Boolean(view.browser_sabotage.lights), 30000);
+    await until(async () => (await text(victim, 'sabotage-warning')).includes('Lights out'));
+    await quiet(victim, 3);
+    await move(impostor, [[0, 1060]]);
+    voiceMeasurements.lightsNearby = await waveform(victim, rms => rms > 0.004);
+  });
+
+  await step('COMPLETE_LIVE_VENT_OCCUPANCY_BLOCKS_PLAYBACK_UNTIL_EXIT', async () => {
+    await move(impostor, [[0, 1000], [1, 252]]);
+    await audible(victim, 3);
+    await until(() => tap(browsers[impostor], 'use-vent'));
+    await until(async () => (await text(impostor, 'use-vent')).startsWith('Leave maintenance'));
+    await until(async () => await position(victim, impostor) === null);
+    await quiet(victim, 3);
+    await senderCount(impostor, 0);
+    for (const destination of ['1', '0']) {
+      await until(() => browsers[impostor].evaluate(destination => {
+        const link = document.querySelector('#vent-links [data-vent="' + destination + '"]');
+        if (!link) return false;
+        link.click();
+        return true;
+      }, destination));
+      await senderCount(impostor, 0);
+      await quiet(victim, 3);
+    }
+    await until(() => tap(browsers[impostor], 'use-vent'));
+    await until(async () => (await text(impostor, 'use-vent')).startsWith('Enter maintenance'));
+    await audible(victim, 3);
   });
 
   const body = await step('COMPLETE_PHYSICAL_KILL_AND_NATIVE_DEATH', async () => {
@@ -279,6 +362,7 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     await audible(victim, 3);
     await microphone(impostor, false);
     await microphone(victim, true);
+    await senderCount(victim, 0);
     await Promise.all(living.map(index => quiet(index, 3)));
   });
 
@@ -292,8 +376,11 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
 
   const bodyMeeting = await step('COMPLETE_REPORT_CONSUMES_EXACT_BODY_AND_CANCELS_LIVE_CRISIS', async () => {
     await move(reporter, [[0, Number(body.at.x) + 12], [1, Number(body.at.y)]]);
+    await move(impostor, [[0, 1000], [1, 252]]);
     await sabotage(first, {kind: 'crisis', crisis: 'nav_drift'});
     await everybody(first, view => view.browser_sabotage.crisis?.kind === 'nav_drift', 25000);
+    await until(() => tap(browsers[impostor], 'use-vent'));
+    await until(async () => (await text(impostor, 'use-vent')).startsWith('Leave maintenance'));
     await until(() => tap(browsers[reporter], 'report-body'));
     const views = await everybody(first, view => view.phase === 'meeting' &&
       view.active_meeting?.trigger === 'body_report' && view.bodies.length === 0 &&
@@ -306,10 +393,24 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
     return meeting;
   });
 
+  await step('COMPLETE_NATIVE_MEETING_VOICE_CLEARS_VENTS_AND_KEEPS_GHOST_SENDERS_DETACHED', async () => {
+    await senderCount(victim, 0);
+    await Promise.all(living.map(index => quiet(index, 3)));
+    await microphone(impostor, true);
+    await senderCount(impostor, 3);
+    await Promise.all(firstSeats.filter(index => index !== impostor).map(index => audible(index, 3)));
+    await microphone(impostor, false);
+  });
+
   await step('COMPLETE_BODY_MEETING_NATIVE_SKIP_BALLOTS', async () => {
     await vote(first, living, null, 'body_report');
     await Promise.all(firstSeats.map(index => until(() => tap(browsers[index], 'meeting-back'))));
     await everybody(first, view => view.phase === 'playing' && view.bodies.length === 0);
+    await until(() => browsers[impostor].evaluate(() => {
+      const vent = document.getElementById('use-vent');
+      return !vent.hidden && vent.textContent.startsWith('Enter maintenance') &&
+        !document.getElementById('vent-links').childElementCount;
+    }));
   });
 
   const result = await step('COMPLETE_PHYSICAL_EMERGENCY_BALLOTS_EJECT_IMPOSTOR', async () => {
@@ -330,6 +431,7 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
 
   await step('COMPLETE_POST_GAME_GHOST_MICROPHONE_REACHES_ALL_SEATS', async () => {
     assert((await audio(browsers[victim])).mic);
+    await senderCount(victim, 3);
     await Promise.all(living.map(index => audible(index, 3)));
   });
 
@@ -373,6 +475,11 @@ export async function acceptCompleteBrowserGameplay({agents, browsers, dna, step
         return point && Math.hypot(point[0] - spawn[0], point[1] - spawn[1]) < 8;
       });
       assert.equal(await position(index, 2), null);
+    }));
+    await until(() => browsers[current.impostor].evaluate(() => {
+      const vent = document.getElementById('use-vent');
+      return !vent.hidden && vent.textContent.startsWith('Enter maintenance') &&
+        !document.getElementById('vent-links').childElementCount;
     }));
     assert.deepEqual((await state(0, first.lobby)).result, result);
     assert.equal((await exactView(host, first.lobby, first.commit)).phase, 'ended');

@@ -556,6 +556,9 @@ async function main(config, command) {
       report.voice = {};
       checks.voice = browserVoiceAcceptance({...checks, report: report.voice});
     }
+    if (config.acceptanceSuite === 'combined') {
+      checks.voiceMeasurements = report.voiceMeasurements = {};
+    }
     await accept(checks);
   }
   report.status = command === 'round'
