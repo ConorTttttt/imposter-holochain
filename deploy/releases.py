@@ -256,7 +256,7 @@ def acquire(args, destination):
 
 def checkout(as_builder, destination, url, revision, *, deep=False):
     if not (destination / ".git").is_dir():
-        destination.mkdir(parents=True, exist_ok=True)
+        as_builder(["mkdir", "-p", destination])
         as_builder(["git", "init", "--quiet", destination])
     current = as_builder(["git", "-C", destination, "rev-parse", "--verify", "HEAD"],
                          check=False, capture_output=True, text=True)
