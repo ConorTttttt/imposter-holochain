@@ -1,14 +1,16 @@
 """Installer and release-transaction regression tests independent of gameplay."""
 from base64 import b64encode, urlsafe_b64encode
+from contextlib import redirect_stdout
 from copy import deepcopy
 import hashlib
+from io import StringIO
 from pathlib import Path
 import socket
 import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 import host
@@ -66,6 +68,30 @@ class ConfigurationTests(unittest.TestCase):
 class ReleaseTests(unittest.TestCase):
     def test_read_only_probe_can_allow_a_nonzero_exit(self):
         self.assertEqual(releases.command(["false"], check=False).returncode, 1)
+
+    def test_protected_native_runner_redacts_credential_and_lair_url(self):
+        with tempfile.TemporaryDirectory() as scratch, operations.reviewed_modules() as (deploy, pkg, _):
+            release = Path(scratch) / "release"
+            happ = release / pkg.HAPP
+            happ.parent.mkdir(parents=True)
+            happ.write_bytes(b"test hApp")
+            state = Path(scratch) / "state"
+            state.mkdir()
+            (state / ".hc").touch()
+            public = {"bootstrap_url": "https://bootstrap.example.org", "relay_url": "https://relay.example.org"}
+            releases.write_json(state / ".imposter-authority.json", {**public, "happ_sha256": releases.digest(happ)})
+            credential = "test-authority-passphrase"
+            child = MagicMock()
+            child.__enter__.return_value = child
+            child.stdout = iter(["# lair-keystore connection_url # protected\n",
+                                 "Diagnostic " + credential + "\n", "Conductor ready.\n"])
+            child.wait.return_value = 0
+            output = StringIO()
+            with patch.object(deploy, "verify_native_cli"), patch.object(deploy.subprocess, "Popen", return_value=child), \
+                 patch.object(deploy, "getpass", side_effect=AssertionError("unexpected terminal prompt")), redirect_stdout(output):
+                deploy.native_command("run-native", release, public, state, credential=credential)
+            child.stdin.write.assert_called_once_with(credential + "\n")
+            self.assertEqual(output.getvalue(), "Diagnostic [redacted]\nConductor ready.\n")
 
     def test_bad_archive_digest_prevents_copy(self):
         with tempfile.TemporaryDirectory() as scratch:
