@@ -1,0 +1,40 @@
+name: Ubuntu server deployment
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'release/browser-alpha/**'
+      - 'docs/server-*.md'
+      - '.github/workflows/server-deployment.yml'
+  push:
+    branches: [feature/automated-server-deployment]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deployment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Installer and reviewed release tests
+        run: |
+          bash -n deploy/install.sh
+          bash -n deploy/test-ubuntu.sh
+          node --check deploy/enrol.js
+          python3 -m unittest discover -s deploy -v
+          python3 -m unittest discover -s release/browser-alpha -p '*test.py' -v
+      - name: Disposable Ubuntu systemd, HTTPS and TURN
+        run: sudo IMPOSTER_DISPOSABLE_UBUNTU=1 bash deploy/test-ubuntu.sh
+      - name: Service diagnostics
+        if: failure()
+        run: |
+          sudo systemctl list-units 'imposter-ci-check-*' --all --no-pager
+          sudo journalctl -u imposter-ci-check-proxy -u imposter-ci-check-turn -n 80 --no-pager

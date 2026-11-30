@@ -1,0 +1,8 @@
+[Unit]
+Description=Imposter @NAME@ complete browser server
+Wants=@SERVICES@
+Upholds=@SERVICES@
+After=@SERVICES@
+
+[Install]
+WantedBy=multi-user.target

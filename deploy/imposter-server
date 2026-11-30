@@ -1,0 +1,318 @@
+#!/usr/bin/python3 -I
+"""Install and manage isolated complete-browser Imposter servers."""
+from argparse import ArgumentParser
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+from urllib.error import URLError
+import zipfile
+
+# Use only the modules next to this trusted executable, including when the
+# global command is a symlink. Root operators may invoke it from any directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import diagnostics
+import host
+import operations
+import releases
+import settings
+from settings import Error, check, read_json
+
+VERSION = "0.1.0"
+
+
+def archive_args(parser):
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--archive", type=Path, help="Locally supplied verified archive")
+    inputs.add_argument("--release-url", help="Pinned asset URL under this repository's GitHub Releases")
+    parser.add_argument("--artifact-sha256", help="Independently recorded archive SHA-256")
+    parser.add_argument("--manifest-sha256", help="Independently recorded release-manifest.json SHA-256")
+
+
+def build_args(parser):
+    gateway = parser.add_mutually_exclusive_group()
+    gateway.add_argument("--gateway-archive", type=Path, help="Original reviewed gateway Actions ZIP")
+    gateway.add_argument("--gateway-directory", type=Path, help="Extracted reviewed gateway artifact directory")
+
+
+def instance_args(parser):
+    select = parser.add_mutually_exclusive_group()
+    select.add_argument("--instance", help="Registered server name")
+    select.add_argument("--directory", type=Path, help="Absolute installation directory")
+
+
+def arguments():
+    parser = ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def command(name, summary, *, select=True):
+        cmd = sub.add_parser(name, help=summary)
+        if select:
+            instance_args(cmd)
+        return cmd
+
+    install = command("install", "Review an installation plan, bootstrap, or resume the same installation")
+    install.add_argument("--config", type=Path, help="Reviewed unattended configuration JSON")
+    install.add_argument("--dry-run", action="store_true", help="Check and display the plan without applying host changes")
+    install.add_argument("--yes", action="store_true", help="Apply the reviewed plan without a confirmation prompt")
+    install.add_argument("--refresh-challenge", action="store_true", help="Replace an unconsumed host signing challenge")
+    install.add_argument("--host-proof-file", type=Path, help="Signed public identity copied from the setup browser")
+    archive_args(install)
+    build_args(install)
+    command("start", "Start the instance and check infrastructure readiness")
+    command("stop", "Stop this instance's services")
+    command("restart", "Stop and start this instance")
+    status = command("status", "Display the installed release and systemd service states")
+    status.add_argument("--json", action="store_true")
+    update = command("update", "Verify, back up and activate a compatible package or reviewed Git revision")
+    update.add_argument("--revision", required=True, help="Exact reviewed source commit of the candidate")
+    archive_args(update)
+    build_args(update)
+    command("rollback", "Back up and switch to the previous compatible verified release")
+    backup = command("backup", "Create a protected cold backup; stops and restarts the instance")
+    backup.add_argument("--output", type=Path)
+    restore = command("restore", "Restore a verified backup into the vacant original installation path")
+    restore.add_argument("--archive", type=Path, required=True)
+    restore.add_argument("--artifact-sha256", required=True)
+    restore.add_argument("--yes", action="store_true")
+    for name in ("admit", "revoke", "admission-status", "invite"):
+        cmd = command(name, name.replace("-", " ").capitalize() + " a player public key")
+        cmd.add_argument("--agent", required=name != "invite")
+        if name == "admit":
+            cmd.add_argument("--role", choices=("guest", "host"), default="guest")
+    logs = command("logs", "Read this instance's systemd journal")
+    logs.add_argument("--service", choices=("gateway", "proxy", "native", "relay", "turn"))
+    logs.add_argument("--follow", "-f", action="store_true")
+    logs.add_argument("--lines", "-n", type=int, default=100)
+    doctor = command("doctor", "Check infrastructure, installed DNA, TLS and relay availability")
+    doctor.add_argument("--json", action="store_true")
+    command("version", "Show the management utility version and optional release revision")
+    ca = command("ca", "Copy the instance's public internal CA certificate")
+    ca.add_argument("--output", type=Path, required=True)
+    uninstall = command("uninstall", "Remove this instance's services and keep all persistent data")
+    uninstall.add_argument("--yes", action="store_true")
+    return parser.parse_args()
+
+
+def resolve_instance(args, *, required=True):
+    if args.directory:
+        return settings.local_path(str(args.directory))
+    if args.instance:
+        check(settings.NAME.fullmatch(args.instance), "Invalid instance name")
+        registration = host.REGISTRY / (args.instance + ".path")
+        check(registration.is_file(), "Unknown instance. Use --directory or select a registered server.")
+        return settings.local_path(registration.read_text().strip())
+    instances = sorted(host.REGISTRY.glob("*.path"))
+    if len(instances) == 1:
+        return settings.local_path(instances[0].read_text().strip())
+    if not instances and not required:
+        return None
+    if len(instances) > 1:
+        raise Error("Choose an instance with --instance NAME or --directory PATH")
+    raise Error("No managed installation found. Run imposter-server install.")
+
+
+def check_artifact_args(args):
+    if args.archive or args.release_url:
+        check(all(isinstance(value, str) and settings.SHA.fullmatch(value) for value in
+                  (args.artifact_sha256, args.manifest_sha256)), "Release acquisition requires both trusted SHA-256 values")
+    else:
+        check(not (args.artifact_sha256 or args.manifest_sha256), "Archive checksums require --archive or --release-url")
+
+
+def install_plan(args):
+    settings.platform_check()
+    check_artifact_args(args)
+    if args.config:
+        config = read_json(args.config)
+    elif args.directory or args.instance:
+        base = resolve_instance(args)
+        config = read_json(base / "config/install.json")
+    else:
+        check(sys.stdin.isatty(), "Use --config FILE or --instance NAME for unattended installation")
+        config = settings.wizard()
+    config = settings.validate(config)
+    base = Path(config["directory"])
+    if args.directory or args.instance:
+        check(resolve_instance(args) == base, "Selected installation differs from the plan")
+    host.checked_parent(base)
+    marker = base / "config/install.json"
+    if marker.exists():
+        check(read_json(marker) == config, "The plan differs from this managed installation. Use a separate candidate directory.")
+    elif base.exists():
+        check(not any(base.iterdir()), "Existing unmanaged installation detected. Choose a new candidate directory.")
+    host.check_registration(base, config)
+    missing = host.check_host(config, install_dependencies=False)
+    # A pending bootstrap owns only HTTPS. A completed install can own
+    # all listeners, which are audited by doctor and the startup checks.
+    if not operations.phase(base).get("installed"):
+        existing_proxy = host.active(host.role_unit(config, "proxy"))
+        existing_target = host.active(host.target(config))
+        if not existing_target:
+            settings.check_ports(config, proxy=not existing_proxy)
+    args.revision = config["revision"]
+    print(json.dumps({"plan": config, "existing_managed": marker.is_file(), "missing_ubuntu_packages": missing},
+                     indent=2, sort_keys=True))
+    if not args.dry_run:
+        if args.config:
+            check(args.yes, "Review the deployment plan and rerun with --yes to apply it unattended")
+        elif not (args.yes or args.instance or args.directory):
+            check(input("Apply this plan (yes/no) ").strip().lower() in ("yes", "y"), "Installation paused")
+    with tempfile.TemporaryDirectory(prefix="imposter-install-") as staging:
+        args.verified_import = None
+        if args.archive or args.release_url:
+            args.verified_import = Path(staging) / "package"
+            args.verified_import.mkdir()
+            releases.acquire(args, args.verified_import)
+            print("Reviewed release archive and manifest verified.")
+        if args.dry_run:
+            print("Dry run complete.")
+            return
+        with host.registry_lock():
+            host.check_registration(base, config)
+            operations.install(base, config, args)
+
+
+def status(base, config):
+    current = operations.pointer(base)
+    previous = operations.pointer(base, "previous")
+    release = read_json(current / "release.json") if current and current.name != operations.BOOTSTRAP else None
+    return {"instance": config["name"], "directory": str(base),
+            "phase": "installed" if operations.phase(base).get("installed") else "host-enrolment-or-installation",
+            "active_release": release, "previous_release": previous.name if previous else None,
+            "frontend_origin": config["frontend_origin"], "gateway_origin": config["gateway_origin"],
+            "services": diagnostics.service_status(config), "multiplayer_acceptance": "not assessed"}
+
+
+def invitations(base, config, agent=None):
+    from releases import verify_release
+    release = operations.pointer(base)
+    check(release and release.name != operations.BOOTSTRAP, "Finish installing the verified host release first")
+    manifest = verify_release(release)
+    origin = config["frontend_origin"]
+    print("Game setup " + origin + "/browser-setup.html")
+    for browser, file in (("Chromium", "chromium-hwc.zip"), ("Firefox", "firefox-desktop-hwc.zip")):
+        print(f"{browser} HWC {origin}/{file}")
+        print(f"{browser} SHA-256 {manifest['artifacts'][file]}")
+    print("Use a dedicated Chromium profile with Load unpacked at chrome://extensions, or a Firefox Desktop profile "
+          "that permits loading the verified unsigned add-on. Keep the extension path and profile stable.")
+    if config["tls"] == "internal":
+        print("Ask the operator for this server's public CA certificate and trust it before visiting the site.")
+    print("Open the setup URL, unlock HWC, approve the origin and select Connect. Send the displayed public key to the "
+          "operator, who runs imposter-server admit --agent PUBLIC_KEY. After admission, select Install and connect.")
+    if agent:
+        with operations.reviewed_modules() as (deploy, _, __):
+            db = base / "state/gateway/sessions.sqlite"
+            if db.is_file():
+                print(json.dumps(deploy.admission_status(db, agent), sort_keys=True))
+            else:
+                deploy.check_agent(agent)
+                print("Admission status is unavailable until the gateway creates its session database.")
+    else:
+        print("Admission status is available once the operator has the player's public key.")
+
+
+def dispatch(args):
+    cmd = args.command
+    if cmd == "version" and not (args.instance or args.directory):
+        print(f"imposter-server {VERSION}")
+        return
+    check(os.geteuid() == 0, "Run this management command as an Ubuntu administrator using sudo")
+    os.umask(0o022)
+    if cmd == "install":
+        return install_plan(args)
+    if cmd == "restore":
+        settings.platform_check()
+        with host.registry_lock():
+            return operations.restore(args)
+    base = resolve_instance(args)
+    host.checked_parent(base)
+    config = settings.validate(read_json(base / "config/install.json"))
+    check(config["directory"] == str(base), "Management selection differs from the recorded installation directory")
+    if cmd == "version":
+        current = operations.pointer(base)
+        print(f"imposter-server {VERSION}")
+        if current and current.name != operations.BOOTSTRAP:
+            print(json.dumps(read_json(current / "release.json"), sort_keys=True))
+    elif cmd == "status":
+        snapshot = status(base, config)
+        print(json.dumps(snapshot, indent=None if args.json else 2, sort_keys=True))
+    elif cmd == "doctor":
+        checks = diagnostics.doctor(base, config)
+        if args.json:
+            print(json.dumps({"checks": checks, "multiplayer_acceptance": "not assessed"}, sort_keys=True))
+        else:
+            for label, result in checks.items():
+                print(f"{'PASS' if result['ok'] else 'FAIL'}  {label}  {result.get('detail', '')}".rstrip())
+            print("Infrastructure checks only. Multiplayer and audio acceptance require real Chromium and Firefox profiles.")
+        return 0 if all(result["ok"] for result in checks.values()) else 1
+    elif cmd == "logs":
+        roles = host.service_names(config)
+        check(not args.service or args.service in roles, "That service is disabled for this instance")
+        units = [host.role_unit(config, role) for role in ([args.service] if args.service else roles)]
+        flags = [option for unit in units for option in ("-u", unit)]
+        return releases.command(["journalctl", *flags, "-n", str(args.lines), *(("-f",) if args.follow else ())],
+                                check=False).returncode
+    elif cmd == "ca":
+        check(config["tls"] == "internal" and operations.ca_path(config).is_file(), "This instance has no generated internal CA")
+        with args.output.open("xb") as output:
+            output.write(operations.ca_path(config).read_bytes())
+    elif cmd == "invite":
+        invitations(base, config, args.agent)
+    elif cmd == "admission-status":
+        with operations.reviewed_modules() as (deploy, _, __):
+            print(json.dumps(deploy.admission_status(base / "state/gateway/sessions.sqlite", args.agent), sort_keys=True))
+    else:
+        with host.registry_lock():
+            operations.recover_switch(base, config)
+            if cmd in ("start", "restart"):
+                if cmd == "restart":
+                    operations.stop(config)
+                operations.start(base, config)
+            elif cmd == "stop":
+                operations.stop(config)
+            elif cmd in ("admit", "revoke"):
+                operations.installed_state(base)
+                operations.change_admission(base, config, args.agent, cmd, getattr(args, "role", None))
+            elif cmd == "backup":
+                operations.backup_create(base, config, args.output)
+            elif cmd == "uninstall":
+                check(args.yes, "Pass --yes to remove the managed service definitions while preserving data")
+                operations.uninstall(base, config)
+            elif cmd == "rollback":
+                operations.switch_release(base, config, operations.pointer(base, "previous"), backup=True)
+            elif cmd == "update":
+                check(settings.REVISION.fullmatch(args.revision), "Use the full reviewed target revision")
+                check_artifact_args(args)
+                operations.installed_state(base)
+                previous = releases.verify_release(operations.pointer(base))["game"]
+                if args.archive or args.release_url:
+                    candidate = operations.archive_release(base, config, args)
+                else:
+                    candidate = operations.build_source(base, config, args, previous["host_agent_pub_key"], previous["network_seed"])
+                operations.switch_release(base, config, candidate, backup=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(dispatch(arguments()) or 0)
+    except (Error, ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError,
+            zipfile.BadZipFile, tarfile.TarError, sqlite3.Error, http.client.HTTPException, URLError) as error:
+        if isinstance(error, subprocess.CalledProcessError):
+            # Captured release verifier and package manager output can contain
+            # credentials or signed download URLs. Only report the program.
+            print(f"imposter-server: {Path(str(error.cmd[0])).name} failed with exit status {error.returncode}. "
+                  "Check the installation step and service logs.", file=sys.stderr)
+        else:
+            print(f"imposter-server: {error}", file=sys.stderr)
+        sys.exit(1)
+    except (KeyboardInterrupt, EOFError):
+        print("\nInstallation or management command interrupted. Resume with the same instance.", file=sys.stderr)
+        sys.exit(130)

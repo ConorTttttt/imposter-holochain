@@ -1,0 +1,34 @@
+[Unit]
+Description=Imposter @NAME@ @ROLE@
+Wants=network-online.target
+RequiresMountsFor=@BASE@
+After=network-online.target @AFTER@
+@REQUIRES@
+PartOf=imposter-@NAME@.target
+StartLimitIntervalSec=300
+StartLimitBurst=8
+
+[Service]
+Type=exec
+User=@USER@
+Group=@USER@
+UMask=0077
+ExecStart=/usr/bin/python3 -I @BASE@/control/runtime.py @BASE@ @ROLE@
+@EXTRA@
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=@WRITES@
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=500
+LimitCORE=0
