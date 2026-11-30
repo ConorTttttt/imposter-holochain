@@ -144,6 +144,7 @@ jobs:
           printf '%s  %s\n' "$(jq -er .pins.sha256 "$pin")" "$gateway/h2hc-linker" | sha256sum --check
           printf '%s  %s\n' "$(jq -er .source_archive_sha256 "$pin")" "$gateway/h2hc-linker-source.tar.gz" | sha256sum --check
           test "$(git -C source rev-parse HEAD)" = "$RELEASE_REVISION"
+          unset GH_TOKEN
           bundle="$RUNNER_TEMP/operator-release"
           bash source/release/browser-alpha/build.sh game hwc "$OPERATOR_HOST_KEY" "$OPERATOR_NETWORK_SEED" \
             "$gateway/h2hc-linker" "$bundle" "$gateway/pins.json"
