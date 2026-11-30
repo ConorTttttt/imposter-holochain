@@ -68,27 +68,48 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     return hash(await until(() => browser.evaluate(() => window.sabotageFixtureAction)));
   };
 
-  async function startRound(previous) {
-    const lobby = await event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create');
-    const code = await until(async () => (await state(0, lobby)).code);
+  async function startRound(previous, diagnose = false) {
+    const diagnostic = (name, check) => diagnose ? step('HISTORY_DIAGNOSTIC_' + name, check) : check();
+    const lobby = await diagnostic('HOST_UI_NEW_LOBBY', () =>
+      event(host, previous ? 'new-game' : 'create-lobby', previous ? 'new' : 'create'));
+    const code = await diagnostic('HOST_NATIVE_LOBBY_READABLE', () => until(async () => (await state(0, lobby)).code));
     for (const [offset, index] of participants.slice(1).entries()) {
       const browser = browsers[index];
-      await until(async () => (await state(index, lobby)).players.length === offset + 1);
+      const guest = index === 3 ? 'FIREFOX' : 'CHROMIUM';
+      await diagnostic(guest + '_NATIVE_ROSTER_VISIBLE', () =>
+        until(async () => (await state(index, lobby)).players.length === offset + 1));
       await browser.evaluate(code => {
         const input = document.getElementById('room-code');
         input.value = code;
         input.dispatchEvent(new Event('input', {bubbles: true}));
       }, code);
-      await event(browser, 'join-lobby', 'join');
+      await diagnostic(guest + '_JOIN_UI', async () => {
+        try {
+          await event(browser, 'join-lobby', 'join');
+        } catch (error) {
+          if (diagnose) {
+            const cause = await browser.evaluate(() => {
+              const notice = document.getElementById('notice');
+              if (notice?.dataset.error !== 'true') return 'NO_UI_ERROR';
+              const text = notice.textContent;
+              if (/Lobby not found yet/i.test(text)) return 'LOBBY_CODE_NOT_FOUND';
+              if (/indexed action is not native Valid/i.test(text)) return 'INDEXED_ACTION_UNAVAILABLE';
+              return 'OTHER_UI_ERROR';
+            }).catch(() => 'BROWSER_UNREACHABLE');
+            console.log(`HISTORY_DIAGNOSTIC_${guest}_${cause}`);
+          }
+          throw error;
+        }
+      });
     }
-    await every(lobby, snapshot => snapshot.players.length === participants.length);
-    const commit = await event(host, 'start-round', 'start');
-    await every(lobby, snapshot => snapshot.phase === 'playing' && !snapshot.result &&
-      hash(snapshot.browser_sabotage.lobby) === lobby && hash(snapshot.browser_sabotage.role_commit) === commit);
-    const roles = await Promise.all(participants.map(index => until(async () => {
+    await diagnostic('ALL_SEATS_VISIBLE', () => every(lobby, snapshot => snapshot.players.length === participants.length));
+    const commit = await diagnostic('HOST_UI_ROLE_COMMIT', () => event(host, 'start-round', 'start'));
+    await diagnostic('NATIVE_ROLE_COMMIT_VISIBLE', () => every(lobby, snapshot => snapshot.phase === 'playing' &&
+      !snapshot.result && hash(snapshot.browser_sabotage.lobby) === lobby && hash(snapshot.browser_sabotage.role_commit) === commit));
+    const roles = await diagnostic('OWN_ROLE_RECOVERY', () => Promise.all(participants.map(index => until(async () => {
       const role = await native(browsers[index], 'get_browser_lobby_role', raw(lobby));
       return role === 0 || role === 1 ? {index, role} : null;
-    })));
+    }))));
     assert.equal(roles.filter(row => row.role === 1).length, 1);
     return {lobby, commit, impostor: roles.find(row => row.role === 1).index,
       crew: roles.filter(row => row.role === 0).map(row => row.index),
@@ -258,15 +279,17 @@ export async function acceptBrowserSabotage({agents, browsers, step, until, reco
     return {start, result: results[0].result};
   });
   const fresh = await step('SABOTAGE_FRESH_ROUND_ISOLATION_AND_RESULT_HISTORY', async () => {
-    const next = await startRound(round);
+    const next = await startRound(round, true);
     assert.notEqual(next.lobby, round.lobby);
     assert.notEqual(next.commit, round.commit);
-    await every(next.lobby, ({browser_sabotage: s}) => s.lights == null && s.comms == null &&
+    await step('HISTORY_DIAGNOSTIC_FRESH_SABOTAGE_EMPTY', () => every(next.lobby, ({browser_sabotage: s}) =>
+      s.lights == null && s.comms == null &&
       s.doors.length === 0 && s.crisis == null && s.expired_crisis == null && s.crisis_ready_at_ms === 0 &&
-      s.doors_ready_at_ms === 0 && s.lights_ready_at_ms === 0 && s.comms_ready_at_ms === 0);
+      s.doors_ready_at_ms === 0 && s.lights_ready_at_ms === 0 && s.comms_ready_at_ms === 0));
     await denied(host, 'repair_browser_sabotage', {round: next.scope, start: expired.start, panel: 0});
     await denied(browsers[next.impostor], 'request_browser_sabotage', {round: round.scope, action: {kind: 'lights'}});
-    assert.deepEqual((await state(0, round.lobby)).result, expired.result);
+    await step('HISTORY_DIAGNOSTIC_OLD_RESULT_EXACT', async () =>
+      assert.deepEqual((await state(0, round.lobby)).result, expired.result));
     for (const index of participants) assert.ok(agents[index]);
     return next;
   });
