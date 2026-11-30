@@ -1,8 +1,8 @@
-name: Unified Chromium and Firefox gameplay
+name: Complete Chromium and Firefox browser release
 
 on:
   push:
-    branches: [integration/browser-extended-gameplay, validation/browser-gameplay-gateway]
+    branches: [integration/browser-complete-gameplay]
     paths:
       - '.github/workflows/mixed-browser-acceptance.yml'
       - 'ci/alpha-operator/**'
@@ -31,24 +31,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download the reviewed gateway artifact
+      - name: Download the reviewed hardened gateway artifact
         uses: actions/download-artifact@v4
         with:
-          artifact-ids: '15302990375'
-          merge-multiple: true
-          run-id: '46242311940'
+          name: browser-extended-candidate-gateway
+          run-id: 46264168762
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-gateway
-      - name: Verify and prepare the reviewed gateway
+      - name: Verify gateway provenance and executable
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gateway="$RUNNER_TEMP/candidate-gateway"
-          bash ci/sabotage/verify-accepted-gameplay-gateway.sh "$gateway"
-          chmod 0755 "$gateway/h2hc-linker-linux-x86_64"
-          mv "$gateway/h2hc-linker-linux-x86_64" "$gateway/h2hc-linker"
-          cp release/browser-alpha/gameplay-gateway-pins.json "$gateway/pins.json"
-          cp ci/sabotage/gameplay-gateway.patch "$gateway/"
-          (cd "$gateway" && sha256sum h2hc-linker h2hc-linker-source.tar.gz gameplay-gateway.patch build-info.txt pins.json > SHA256SUMS)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15311312957" |
+            jq -e '.id == 15311312957 and .name == "browser-extended-candidate-gateway"
+              and .workflow_run.id == 46264168762
+              and .workflow_run.head_sha == "30e10d7c027f770a8e6af39df4055aa58b3a1922"
+              and .digest == "sha256:b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36"'
+          printf '%s  %s\n' 2b8f95aec48f9affbeddc8ed12954051a6de446394c2a7ea2821f2767b9dcf11 ci/sabotage/gameplay-gateway.patch | sha256sum --check
+          cd "$RUNNER_TEMP/candidate-gateway"
+          printf '%s  %s\n' \
+            529c7514401d82d2c67e288636f3ac656e28a18d447fe2c78c8f03b218177e5f h2hc-linker \
+            baea55688c5d8f8e28d3efb2c9d9be34176bb0c6518855fbcb976fcd53c71999 h2hc-linker-source.tar.gz |
+            sha256sum --check
+          jq -e '.source_tree == "1d51b4dcecbcbf580d1c220f1b383fa3479c41d5"
+            and .upstream_commit == "cab242d32c988fe5e4e9fd06ebc82ed043541aa2"
+            and .overlay_sha256 == "2b8f95aec48f9affbeddc8ed12954051a6de446394c2a7ea2821f2767b9dcf11"
+            and .sha256 == "529c7514401d82d2c67e288636f3ac656e28a18d447fe2c78c8f03b218177e5f"' pins.json
+          grep -Fx 'gameplay_commit=30e10d7c027f770a8e6af39df4055aa58b3a1922' build-info.txt
       - uses: actions/upload-artifact@v4
         with:
           name: browser-extended-candidate-gateway
@@ -59,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unified, sabotage, four-player, kills]
+        suite: [unified, sabotage, four-player, kills, map, voice, voice-four, combined]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -104,8 +114,7 @@ jobs:
       - name: Verify the candidate gateway download
         run: |
           gateway="$RUNNER_TEMP/candidate-gateway"
-          cmp "$gateway/pins.json" release/browser-alpha/gameplay-gateway-pins.json
-          printf '%s  %s\n' "$(jq -er .sha256 release/browser-alpha/gameplay-gateway-pins.json)" "$gateway/h2hc-linker" | sha256sum --check
+          printf '%s  %s\n' "$(jq -er .sha256 "$gateway/pins.json")" "$gateway/h2hc-linker" | sha256sum --check
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -132,6 +141,11 @@ jobs:
           gh release download v2.10.2 -R caddyserver/caddy -p caddy_2.10.2_linux_amd64.tar.gz -D "$RUNNER_TEMP"
           printf '%s  %s\n' 747df7ee74de188485157a383633a1a963fd9233b71fbb4a69ddcbcc589ce4e2cc82dacf5dbbe136cb51d17e14c59daeb5d9bc92487610b0f3b93680b2646546 "$RUNNER_TEMP/caddy_2.10.2_linux_amd64.tar.gz" | sha512sum --check
           tar -xzf "$RUNNER_TEMP/caddy_2.10.2_linux_amd64.tar.gz" -C "$RUNNER_TEMP" caddy
+      - name: Install disposable voice fixture services (${{ matrix.suite }})
+        if: contains(fromJSON('["voice","voice-four","combined"]'), matrix.suite)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coturn pulseaudio pulseaudio-utils
       - name: Build the uninstrumented browser extensions
         run: |
           bash release/browser-alpha/build-extension.sh hwc
@@ -163,12 +177,18 @@ jobs:
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-unified.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-sabotage.patch"
           git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-death.patch"
+          git -C "$RUNNER_TEMP/unified-native" apply "$PWD/release/browser-alpha/native-medbay.patch"
           cd "$RUNNER_TEMP/unified-native"
           nix develop --no-write-lock-file --command cargo check --locked -p game -p game_integrity --target wasm32-unknown-unknown
           nix develop --no-write-lock-file --command cargo test --locked -p game -p game_integrity -p imposter-core
       - name: Run native Zome authorization regressions
         working-directory: game
         run: nix develop --no-write-lock-file --command cargo test --locked -p imposter-core
+      - name: Verify browser gameplay and authenticated relay
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run typecheck
+          npm --prefix ui test
       - name: Run release and role validation tests
         run: |
           python3 -m unittest discover -v -s release/browser-alpha -p '*_test.py'
@@ -185,13 +205,33 @@ jobs:
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
+          driver=
+          pulse=
+          trap 'if [[ -n "$driver" ]]; then kill "$driver" 2>/dev/null || true; fi; if [[ -n "$pulse" ]]; then kill "$pulse" 2>/dev/null || true; fi' EXIT
+          if [[ "$ACCEPTANCE_SUITE" == voice || "$ACCEPTANCE_SUITE" == voice-four || "$ACCEPTANCE_SUITE" == combined ]]; then
+            export PULSE_RUNTIME_PATH="$RUNNER_TEMP/imposter-voice-pulse"
+            mkdir -m 700 "$PULSE_RUNTIME_PATH"
+            # This private socket is shared only by the disposable fixture profiles.
+            pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no -n \
+              -L "module-native-protocol-unix socket=$PULSE_RUNTIME_PATH/native auth-anonymous=true" \
+              -L "module-null-sink sink_name=imposter_voice_fixture" >"$RUNNER_TEMP/voice-pulse.local.log" 2>&1 &
+            pulse=$!
+            export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
+            for attempt in {1..20}; do
+              if pactl info >/dev/null 2>&1; then break; fi
+              kill -0 "$pulse"
+              sleep 0.25
+            done
+            pactl set-default-sink imposter_voice_fixture
+          fi
+          # GeckoDriver spawns Firefox with the fixture's audio environment.
           "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 >"$RUNNER_TEMP/geckodriver.local.log" 2>&1 &
           driver=$!
-          trap 'kill "$driver" 2>/dev/null || true' EXIT
           curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:4444/status >/dev/null
           gateway="$RUNNER_TEMP/candidate-gateway"
           python3 ci/alpha-operator/mixed-browser-run.py fixture --game game --hwc hwc --firefox firefox \
             --gateway "$gateway/h2hc-linker" --candidate-gateway-pins "$gateway/pins.json" --suite "$ACCEPTANCE_SUITE" \
+            --firefox-package "$RUNNER_TEMP/firefox-package" \
             --candidate "$RUNNER_TEMP/unified-release" --caddy "$RUNNER_TEMP/caddy" --report "$RUNNER_TEMP/mixed-browser-evidence.json"
       - uses: actions/upload-artifact@v4
         with:
@@ -205,3 +245,25 @@ jobs:
           name: mixed-browser-cloud-evidence-${{ matrix.suite }}
           path: ${{ runner.temp }}/mixed-browser-evidence.json
           if-no-files-found: warn
+  release-evidence:
+    needs: [gateway, cloud-fixture]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/matrix
+      - name: Verify release manifests, component digests and all installed-browser evidence
+        run: |
+          python3 release/browser-alpha/complete-evidence.py \
+            --artifacts "$RUNNER_TEMP/matrix" \
+            --gateway "$RUNNER_TEMP/matrix/browser-extended-candidate-gateway" \
+            --release-commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --out "$RUNNER_TEMP/complete-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-complete-gameplay-release-with-evidence
+          path: ${{ runner.temp }}/complete-release/
+          if-no-files-found: error

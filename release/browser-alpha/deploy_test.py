@@ -1,10 +1,11 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from deploy import admin_secret, authority_ports, browser_config, configuration, native_command, proxy_config
-from package import EXTENSION, HAPP, archive_extension, check_extension, verify_public_bytes
+from deploy import admin_secret, authority_ports, browser_config, change_admission, configuration, native_command, proxy_config
+from package import COMPLETE_GATEWAY, EXTENSION, HAPP, archive_extension, candidate_gateway, check_extension, verify_public_bytes
 from site_release import FRONTEND, activate_site
 
 
@@ -118,8 +119,28 @@ class DeploymentTests(TestCase):
             path.chmod(0o600)
             self.assertEqual(len(admin_secret(path)), 64)
 
+    def test_complete_guest_admission_uses_only_the_reviewed_typed_gameplay_routes(self):
+        host = "uhCAk" + "a" * 48
+        guest = "uhCAk" + "b" * 48
+        with patch("deploy.admin_secret", return_value="fixture"), patch("deploy.http.client.HTTPConnection") as connect:
+            client = connect.return_value
+            client.getresponse.return_value.status = 204
+            change_admission("POST", guest, "guest", host, None, complete_gameplay=True)
+            self.assertEqual(json.loads(client.request.call_args.args[2])["capabilities"],
+                             ["dht_read", "dht_write", "k2", "game_role_request",
+                              "game_sabotage_request", "game_kill_request"])
+            change_admission("POST", host, "host", host, None, complete_gameplay=True)
+            self.assertEqual(json.loads(client.request.call_args.args[2])["capabilities"],
+                             ["dht_read", "dht_write", "k2", "game_role_deliver"])
+
 
 class ArchiveTests(TestCase):
+    def test_gateway_rejects_substituted_source_or_binary_pin(self):
+        pins = COMPLETE_GATEWAY["pins"]
+        for field, replacement in (("source_tree", "a" * 40), ("sha256", "b" * 64)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Reviewed candidate gateway pins differ"):
+                candidate_gateway({**pins, field: replacement}, Path("unused"))
+
     def test_extension_archive_is_deterministic_and_excludes_maps(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -6,6 +6,7 @@ import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {launchChromium, launchFirefox} from './mixed-browser-drivers.mjs';
+import {browserVoiceAcceptance} from './browser-voice-acceptance.mjs';
 import {acceptRepeatableBrowserLobbies} from './repeatable-browser-acceptance.mjs';
 
 const appId = 'imposter-browser-poc';
@@ -443,11 +444,13 @@ async function main(config, command) {
   const fixture = config.mode === 'fixture';
   if (fixture) await step('NATIVE_MOVEMENT_RELAY_READY', () => startFixtureRelay(config));
   const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
+  if (config.acceptanceSuite === 'combined') profileLabels.push('CHROMIUM_REPLACEMENT');
   await step('EXTENSIONS_LOADED', async () => {
     browsers.push(await launchChromium(config, config.profiles[0]));
     browsers.push(await launchChromium(config, config.profiles[1]));
     browsers.push(await launchChromium(config, config.profiles[2]));
     browsers.push(await launchFirefox(config, config.profiles[3]));
+    if (config.acceptanceSuite === 'combined') browsers.push(await launchChromium(config, config.profiles[4]));
   });
   let preinstalled;
   if (config.mode === 'operator') {
@@ -484,11 +487,11 @@ async function main(config, command) {
   await step('EXACT_HAPP_INSTALLED', async () => {
     await waitForInstalled(browsers, config, agents);
   });
-  await step(fixture ? 'FOUR_AUTHENTICATED_GATEWAY_SESSIONS' : 'FOUR_OPERATOR_GATEWAY_SESSIONS', async () => {
+  await step(fixture ? 'ALL_FIXTURE_GATEWAY_SESSIONS' : 'FOUR_OPERATOR_GATEWAY_SESSIONS', async () => {
     await Promise.all(browsers.map(browser => until(() => session(browser, config.gateway), 90000)));
   });
   if (config.mode === 'fixture') {
-    await step('FOUR_ACKNOWLEDGED_DNA_REGISTRATIONS', async () => {
+    await step('ALL_FIXTURE_DNA_REGISTRATIONS', async () => {
       const {DatabaseSync} = await import('node:sqlite');
       const db = new DatabaseSync(config.fixtureAdmissionDb, {readOnly: true});
       try {
@@ -507,14 +510,17 @@ async function main(config, command) {
     });
   }
   if (command === 'round') {
-    const accept = config.killFixture
+    const accept = config.acceptanceSuite === 'combined'
+      ? (await import('./browser-complete-acceptance.mjs')).acceptCompleteBrowserGameplay
+      : ['kills', 'map'].includes(config.acceptanceSuite)
       ? (await import('../sabotage/mixed-browser-kills.mjs')).acceptBrowserKills
       : config.sabotageFixture
       ? (await import('../sabotage/mixed-browser-sabotage.mjs')).acceptBrowserSabotage
       : acceptRepeatableBrowserLobbies;
-    await accept({
+    const checks = {
       agents, browsers, dna: config.dna, step, until,
-      fourPlayer: config.acceptanceSuite === 'four-player',
+      fourPlayer: ['four-player', 'voice-four'].includes(config.acceptanceSuite),
+      mapOnly: config.acceptanceSuite === 'map',
       interruptRelay: fixture ? async observeOutage => {
         await stopFixtureRelay();
         await observeOutage();
@@ -545,11 +551,17 @@ async function main(config, command) {
         await until(() => session(browsers[index], config.gateway), 95000);
         requireCheck(await installed(browsers[index], config.dna, agents[index]), label + '_INSTALLED_DNA_CHANGED');
       },
-    });
+    };
+    if (['voice', 'voice-four'].includes(config.acceptanceSuite)) {
+      report.voice = {};
+      checks.voice = browserVoiceAcceptance({...checks, report: report.voice});
+    }
+    await accept(checks);
   }
   report.status = command === 'round'
     ? {sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
-      unified: 'REPEATABLE_ROUNDS_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
+      unified: 'REPEATABLE_ROUNDS_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED', map: 'MEDBAY_ROUND_VERIFIED',
+      combined: 'COMPLETE_ROUNDS_VERIFIED', voice: 'THREE_PLAYER_VOICE_VERIFIED', 'voice-four': 'FOUR_PLAYER_VOICE_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
     : 'PREFLIGHT_VERIFIED';
   save();
 }

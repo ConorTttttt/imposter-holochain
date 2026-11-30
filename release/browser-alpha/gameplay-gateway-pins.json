@@ -1,8 +1,0 @@
-{
-  "upstream_commit": "cab242d32c988fe5e4e9fd06ebc82ed043541aa2",
-  "recipe_commit": "293563649f7fd18a6bc2e0d1426c31132bf2b8c7",
-  "overlay_sha256": "2b8f95aec48f9affbeddc8ed12954051a6de446394c2a7ea2821f2767b9dcf11",
-  "source_tree": "1d51b4dcecbcbf580d1c220f1b383fa3479c41d5",
-  "rust_version": "1.96.1",
-  "sha256": "529c7514401d82d2c67e288636f3ac656e28a18d447fe2c78c8f03b218177e5f"
-}

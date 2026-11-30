@@ -1,0 +1,16 @@
+{
+  "accepted_gameplay_commit": "30e10d7c027f770a8e6af39df4055aa58b3a1922",
+  "artifact_id": 15311312957,
+  "artifact_sha256": "b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36",
+  "run_id": 46264168762,
+  "source_archive_sha256": "baea55688c5d8f8e28d3efb2c9d9be34176bb0c6518855fbcb976fcd53c71999",
+  "cargo_lock_sha256": "41c7be523762c47472075f0a6d0a7197bff68492a755d0427e4580b6df1f3b14",
+  "pins": {
+    "upstream_commit": "cab242d32c988fe5e4e9fd06ebc82ed043541aa2",
+    "recipe_commit": "293563649f7fd18a6bc2e0d1426c31132bf2b8c7",
+    "overlay_sha256": "2b8f95aec48f9affbeddc8ed12954051a6de446394c2a7ea2821f2767b9dcf11",
+    "source_tree": "1d51b4dcecbcbf580d1c220f1b383fa3479c41d5",
+    "rust_version": "1.96.1",
+    "sha256": "529c7514401d82d2c67e288636f3ac656e28a18d447fe2c78c8f03b218177e5f"
+  }
+}

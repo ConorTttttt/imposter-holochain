@@ -18,6 +18,7 @@ input:focus-visible,button:focus-visible{outline:3px solid #8bbcff}
 .actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px}
 button{padding:12px 20px;background:#3378e9;border:0;border-radius:8px;color:white;font:700 1rem system-ui;cursor:pointer}
 button.secondary{background:#304461}button:disabled{opacity:.4;cursor:not-allowed}
+#voice-settings label{margin:12px 0}#voice-ptt{width:auto}#voice-talking{margin-left:.75rem}
 #notice{min-height:24px;margin-top:12px;color:#bcd2fa}#notice[data-error=true]{color:#ffb3b3}
 #seat-list{display:grid;gap:10px;list-style:none;padding:0}
 #seat-list li{display:flex;justify-content:space-between;gap:10px;border:1px solid #405273;border-radius:8px;padding:10px 14px}
@@ -65,6 +66,9 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
 <canvas tabindex="0" aria-label="Ship map. Use WASD or the arrow keys to move."></canvas>
 <p>Focus the map, then use WASD or the arrow keys to move. Press E to use a nearby console.</p>
 <div class="actions">
+  <button id="use-vent" type="button" class="secondary" hidden disabled>Enter maintenance (F)</button>
+  <button id="open-vitals" type="button" class="secondary" disabled>Vitals</button>
+  <button id="open-cameras" type="button" class="secondary" disabled>Security cameras</button>
   <button id="use-console" type="button" disabled>Use console (E)</button>
   <button id="use-repair" type="button" hidden disabled>Hold to repair (E)</button>
   <button id="open-sabotage" type="button" class="secondary" hidden disabled>Sabotage (Shift+S)</button>
@@ -72,6 +76,7 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
   <button id="kill-player" type="button" hidden disabled>Kill (Q)</button>
   <button id="report-body" class="secondary" type="button" hidden disabled>Report body</button>
 </div>
+<div class="actions" id="vent-links" aria-label="Connected maintenance hatches"></div>
 <p id="kill-status" role="status"></p>
 <p id="map-meeting-status" role="status"></p>
 <p id="console-status" role="status"></p>
@@ -91,7 +96,14 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
   <form method="dialog"><button type="submit" class="secondary">Close</button></form></div>
   <div class="console-body"></div>
 </dialog>
-<ol id="movement-players" aria-label="Player movement connections"></ol>
+<dialog id="map-station" aria-labelledby="station-title">
+  <div class="gameplay-header"><h3 id="station-title"></h3>
+    <form method="dialog"><button type="submit" class="secondary">Close</button></form>
+  </div>
+  <ul aria-label="Player vitals" hidden></ul>
+  <canvas aria-label="Security camera coverage" hidden></canvas>
+</dialog>
+<ol id="movement-players" aria-label="Visible players"></ol>
 </section>
 <section id="browser-meeting" class="panel" aria-label="Meeting" hidden>
   <h2></h2>
@@ -106,6 +118,24 @@ small{color:#9aacc7}code{word-break:break-all}.muted{color:#aebfd7}
   <p id="browser-chat-status" role="status"></p>
   <form><input aria-label="Chat message" placeholder="Write a message" autocomplete="off" disabled>
     <button type="submit" class="secondary" disabled>Send</button></form>
+</section>
+<section id="browser-voice" class="panel" aria-label="Voice chat" hidden>
+  <h2>Voice chat</h2>
+  <p id="voice-status" role="status">Voice off.</p>
+  <button id="voice-enable" type="button">Enable voice</button>
+  <div id="voice-settings" hidden>
+    <div class="actions">
+      <button id="voice-microphone" class="secondary" type="button">Start microphone</button>
+      <button id="voice-mute" class="secondary" type="button">Mute</button>
+      <button id="voice-deafen" class="secondary" type="button">Deafen</button>
+      <button id="voice-resume" class="secondary" type="button" hidden>Resume audio</button>
+    </div>
+    <label>Microphone <select id="voice-device"><option value="">Default microphone</option></select></label>
+    <label>Playback volume <input id="voice-volume" type="range" min="0" max="1" value="1" step="0.02"></label>
+    <label><input id="voice-ptt" type="checkbox"> Push-to-talk (V)</label>
+    <button id="voice-hold" class="secondary" type="button" disabled>Hold to talk</button>
+    <output id="voice-talking" aria-label="Speaking players"></output>
+  </div>
 </section>
 </main>
 <script type="module">
@@ -161,7 +191,11 @@ function errorText(error) {
   return value.slice(0, 220);
 }
 
-const browserMap = imposterBrowserMap.mountBrowserMap();
+const browserVoice = imposterBrowserMap.mountBrowserVoice();
+window.addEventListener('imposter:voice-diagnostics', async event => {
+  if (typeof event.detail === 'function') event.detail(await Promise.resolve(browserVoice.diagnostics()).catch(() => null));
+});
+const browserMap = imposterBrowserMap.mountBrowserMap(browserVoice.map);
 const browserMeeting = imposterBrowserMap.mountBrowserMeetings(buttons);
 const browserChat = imposterBrowserMap.mountBrowserChat();
 
@@ -193,10 +227,11 @@ function updateGameplay(ready) {
   const paused = browserMeeting.render(current ? {state, dna: deployment.dna_hash, agent: identity, call: callMeeting, hash, toBytes: bytes} : null);
   const sign = hwc?.signJoiningNonce?.bind(hwc);
   const nativeSabotage = state?.browser_sabotage;
-  let sabotage, requestKill;
+  let sabotage, requestKill, submitScan;
   if (current && nativeSabotage && hash(nativeSabotage.lobby) === current) {
     const round = {lobby: action, role_commit: bytes(nativeSabotage.role_commit)};
     requestKill = command => write('request_browser_kill', {round, action: command});
+    submitScan = () => write('request_browser_medbay', {round, consent: true});
     const startIds = new Map();
     function startId(raw) {
       if (!raw) return null;
@@ -218,8 +253,12 @@ function updateGameplay(ready) {
       },
     };
   }
-  browserMap.update({authenticated: Boolean(current), state: paused ? null : state,
-    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill,
+  browserVoice.update(current && sign ? {identity, dna: deployment.dna_hash, lobby: current, phase: state.phase, sign, role,
+    roleCommit: sabotage?.snapshot.role_commit ?? null,
+    crewVision: state.settings?.crew_vision ?? 0, impostorVision: state.settings?.impostor_vision ?? 0,
+    players: state.players.map(p => ({agent:hash(p.key),name:p.name,dead:p.dead}))} : null);
+  browserMap.update({authenticated: Boolean(current), state, paused,
+    dna: deployment?.dna_hash, lobby: current, identity, hash, sign, role, toBytes: bytes, callMeeting, sabotage, requestKill, submitScan,
     submit: async id => {
       if (!state.tasks.some(t => t.id === id) || await call(hwc, 'get_browser_lobby_role', action) !== 0) throw Error('Crew task unavailable.');
       return write('complete_browser_console', {lobby: action, task_id: id});
@@ -285,7 +324,9 @@ function render() {
     const playerName = document.createElement('span');
     const seat = document.createElement('small');
     playerName.textContent = player?.name ?? 'Open seat';
-    seat.textContent = 'Seat ' + (index + 1) + (player?.is_host ? ' · Host' : '');
+    const publicRole = state?.role_reveals?.find(([seat]) => seat === player?.seat)?.[1];
+    seat.textContent = 'Seat ' + (index + 1) + (player?.is_host ? ' · Host' : '') +
+      (publicRole === 0 ? ' · Verified crew' : publicRole === 1 ? ' · Verified impostor' : '');
     row.append(playerName, seat);
     seats.append(row);
   }

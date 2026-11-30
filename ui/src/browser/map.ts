@@ -1,12 +1,14 @@
-import { draw, VIEW_H, VIEW_W, type CanvasView } from "../game/canvas.js";
+import { CAMS_H, CAMS_W, draw, drawCameras, VIEW_H, VIEW_W, type CanvasView } from "../game/canvas.js";
 import { killRadius } from "../game/settings.js";
 import { colorHex } from "../game/colors.js";
 import {
-  airlockStep, airlockWalls, dist, DOORS, EMERGENCY, lineOfSight, moveWithin, roomAt, spawnFor, USE_RADIUS,
+  airlockStep, airlockWalls, dist, DOORS, EMERGENCY, lineOfSight, moveWithin, roomAt, SECURITY_CONSOLE, spawnFor, VITALS,
   WALK_SPEED, wallsWith, WALLS,
-  type Airlock,
+  type Airlock, type Vent,
 } from "../game/world.js";
 import { BrowserMovement, type SignMovement } from "./movement.js";
+import { linkedVent, mapInteractionReach, mapPlayerVisible, usableVent, type BrowserMapView, type MapParticipant } from "./map-view.js";
+import { Sounds, type Sfx } from "../game/sound.js";
 import type { Point } from "./movement-wire.js";
 import { browserAssignments, mountBrowserTasks } from "./tasks.js";
 import type { CallMeeting } from "./meetings.js";
@@ -18,6 +20,7 @@ type Player = {
   seat: number | null;
   color: number;
   dead: boolean;
+  role?: 0 | 1 | null;
 };
 
 type State = {
@@ -35,10 +38,6 @@ type State = {
   kill_ready_at: number | null;
   emergency_ready_at: number | null;
   emergencies_left: number;
-  crisis: CanvasView["crisis"];
-  lights_out?: boolean;
-  comms_out?: boolean;
-  doors_closed: { room: number; until_ms: number }[];
   settings: { player_speed: number; kill_distance: number; crew_vision?: number; impostor_vision?: number };
 };
 
@@ -46,6 +45,7 @@ type KillTarget = { victim_seat: number; x: number; y: number };
 
 type MapUpdate = {
   authenticated: boolean;
+  paused?: boolean;
   state: State | null;
   dna?: string;
   lobby?: string;
@@ -54,6 +54,7 @@ type MapUpdate = {
   sign?: SignMovement;
   role: 0 | 1 | null;
   submit?: (id: number) => Promise<void>;
+  submitScan?: () => Promise<void>;
   callMeeting?: CallMeeting;
   requestKill?: (target: KillTarget) => Promise<unknown>;
   toBytes: (value: unknown) => Uint8Array;
@@ -62,7 +63,7 @@ type MapUpdate = {
 
 const MOVEMENT_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowleft", "arrowdown", "arrowright"]);
 
-export function mountBrowserMap() {
+export function mountBrowserMap(onVoiceSample?: (sample: BrowserMapView) => void) {
   const panel = document.querySelector<HTMLElement>("#gameplay-map")!;
   const canvas = panel.querySelector("canvas")!;
   canvas.width = VIEW_W;
@@ -72,7 +73,7 @@ export function mountBrowserMap() {
   const location = panel.querySelector<HTMLElement>("#ship-location")!;
   const roster = panel.querySelector<HTMLOListElement>("#movement-players")!;
   const sabotage = mountBrowserSabotage(panel, canvas);
-  const tasks = mountBrowserTasks(panel, canvas, () => sabotage.canRepair);
+  const tasks = mountBrowserTasks(panel, canvas, () => sabotage.canRepair, (scan) => playSound(scan ? "scan" : "task"));
   const emergency = panel.querySelector<HTMLButtonElement>("#call-emergency")!;
   const kill = panel.querySelector<HTMLButtonElement>("#kill-player")!;
   const killStatus = panel.querySelector<HTMLElement>("#kill-status")!;
@@ -83,8 +84,27 @@ export function mountBrowserMap() {
   let self: Point = spawnFor(null);
   let identity: string | null = null;
   let scope: string | null = null;
+  let lastVoiceSample = 0;
   let movement: BrowserMovement | null = null;
   let players: (Omit<Player, "key"> & { agent: string })[] = [];
+  const ventButton = panel.querySelector<HTMLButtonElement>("#use-vent")!;
+  const ventLinks = panel.querySelector<HTMLElement>("#vent-links")!;
+  const vitals = panel.querySelector<HTMLButtonElement>("#open-vitals")!;
+  const cameras = panel.querySelector<HTMLButtonElement>("#open-cameras")!;
+  const station = panel.querySelector<HTMLDialogElement>("#map-station")!;
+  const stationTitle = station.querySelector("h3")!;
+  const vitalsList = station.querySelector("ul")!;
+  const cameraCanvas = station.querySelector("canvas")!;
+  const cameraContext = cameraCanvas.getContext("2d");
+  cameraCanvas.width = CAMS_W;
+  cameraCanvas.height = CAMS_H;
+  let vitalsLabel = "";
+  let lastDead = false;
+  let vent: Vent | undefined;
+  let nearVent: Vent | undefined;
+  let renderedVent: Vent | undefined;
+  let sounds: Sounds | undefined;
+  let view: BrowserMapView | null = null;
   let assigned: number[] = [];
   let selectedSabotage: SabotageBinding | null = null;
   let verifiedRole: 0 | 1 | null = null;
@@ -102,8 +122,68 @@ export function mountBrowserMap() {
   let bodies: (Point & { name: string; color: string; death: Uint8Array })[] = [];
   let meetingPending = false;
 
+  function playSound(effect: Sfx) {
+    sounds?.play(effect);
+  }
+  function enableSound() {
+    if (!sounds && typeof AudioContext === "function") sounds = new Sounds();
+  }
+  panel.addEventListener("pointerdown", enableSound, { once: true });
+  panel.addEventListener("keydown", enableSound, { once: true });
+
+  function openStation(kind: "vitals" | "cameras") {
+    if (!state || station.open || vent || tasks.active || sabotage.active) return;
+    if ((kind === "vitals" ? vitals : cameras).disabled) return;
+    stationTitle.textContent = kind === "vitals" ? "Medical Bay vitals" : "Security cameras";
+    vitalsList.hidden = kind !== "vitals";
+    cameraCanvas.hidden = kind !== "cameras";
+    vitalsList.replaceChildren();
+    cameraContext?.clearRect(0, 0, CAMS_W, CAMS_H);
+    vitalsLabel = "";
+    keys.clear();
+    station.showModal();
+  }
+
+  vitals.addEventListener("click", () => openStation("vitals"));
+  cameras.addEventListener("click", () => openStation("cameras"));
+  station.addEventListener("close", () => {
+    if (state && !panel.hidden) canvas.focus({ preventScroll: true });
+  });
+
+  function changeVent(next?: Vent, play = true) {
+    vent = next;
+    if (next) {
+      self = { x: next.x, y: next.y };
+      airlock = { phase: "idle" };
+    }
+    keys.clear();
+    nearVent = undefined;
+    if (play) playSound("vent");
+  }
+
+  function useVent() {
+    if (ventButton.disabled || !state || verifiedRole !== 1) return;
+    if (vent) changeVent();
+    else if (nearVent) changeVent(nearVent);
+    canvas.focus({ preventScroll: true });
+  }
+
+  ventButton.addEventListener("click", useVent);
+  ventLinks.addEventListener("click", (event) => {
+    if (!vent || verifiedRole !== 1 || !(event.target instanceof HTMLButtonElement)) return;
+    const next = linkedVent(vent, Number(event.target.dataset.vent));
+    if (next) {
+      changeVent(next);
+      canvas.focus({ preventScroll: true });
+    }
+  });
+
   canvas.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
+    if (key === "f" && !event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (!ventButton.hidden && !ventButton.disabled) { event.preventDefault(); useVent(); }
+      return;
+    }
     if (key === "q" && !event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey) {
       if (!kill.hidden && !kill.disabled) { event.preventDefault(); kill.click(); }
       return;
@@ -118,10 +198,10 @@ export function mountBrowserMap() {
   window.addEventListener("pagehide", () => movement?.stop());
 
   emergency.addEventListener("click", () => {
-    if (state && atEmergency && !emergency.disabled) void openMeeting("press_emergency", null);
+    if (state && !vent && atEmergency && !emergency.disabled) void openMeeting("press_emergency", null);
   });
   kill.addEventListener("click", async () => {
-    if (!state || !killTarget || kill.disabled || !sendKill) return;
+    if (!state || vent || !killTarget || kill.disabled || !sendKill) return;
     const updateScope = scope;
     const { victim_seat, x, y } = killTarget;
     const pending = { seat: victim_seat, sentAt: performance.now() };
@@ -138,7 +218,7 @@ export function mountBrowserMap() {
     }
   });
   report.addEventListener("click", () => {
-    if (state && reportTarget && !report.disabled) void openMeeting("report_body", { death: reportTarget });
+    if (state && !vent && reportTarget && !report.disabled) void openMeeting("report_body", { death: reportTarget });
   });
 
   async function openMeeting(action: "press_emergency" | "report_body", payload: unknown) {
@@ -163,17 +243,27 @@ export function mountBrowserMap() {
     previous = now;
     const wallTime = Date.now();
     const snapshot = selectedSabotage?.snapshot;
-    const closed = snapshot ? closedSabotageRooms(snapshot, sabotage.nativeTime(now)) :
-      state.doors_closed.filter((door) => door.until_ms > wallTime).map((door) => door.room);
+    const closed = snapshot ? closedSabotageRooms(snapshot, sabotage.nativeTime(now)) : [];
+    const closedDoors = DOORS.filter((door) => closed.includes(door.room)).map((door) => door.wall);
     const local = players.find((player) => player.agent === identity);
     if (!local) return;
-    airlock = local.dead ? { phase: "idle" } : airlockStep(airlock, self.x, self.y, wallTime);
+    if (local.dead && !lastDead) playSound("kill");
+    lastDead = local.dead;
+    if (vent && (local.dead || verifiedRole !== 1)) changeVent(undefined, false);
+    const lightsOut = !!snapshot?.lights;
+    const commsOut = !!snapshot?.comms;
+    const crisis = snapshot?.crisis ?? null;
+    const vision = sabotageVision((verifiedRole === 1 ? state.settings.impostor_vision : state.settings.crew_vision) ?? 0,
+      verifiedRole, local.dead, lightsOut);
+    const previousAirlock = airlock;
+    airlock = local.dead || vent ? { phase: "idle" } : airlockStep(airlock, self.x, self.y, wallTime);
+    if (previousAirlock.phase === "idle" && airlock.phase === "cycling") playSound("doors");
     const airlockDoors = airlockWalls(airlock, wallTime);
     const walls = closed.length || airlockDoors.length ? [...wallsWith(closed), ...airlockDoors] : WALLS;
     const dx = Number(keys.has("d") || keys.has("arrowright")) - Number(keys.has("a") || keys.has("arrowleft"));
     const dy = Number(keys.has("s") || keys.has("arrowdown")) - Number(keys.has("w") || keys.has("arrowup"));
     const direction = Math.hypot(dx, dy);
-    if (direction && !tasks.active && !sabotage.active) {
+    if (direction && !vent && !station.open && !tasks.active && !sabotage.active) {
       const distance = WALK_SPEED * state.settings.player_speed / 100 * elapsed / (1000 / 60);
       const steps = Math.ceil(distance / WALK_SPEED);
       for (let i = 0; i < steps; i++) {
@@ -181,20 +271,38 @@ export function mountBrowserMap() {
         self = moveWithin(self.x, self.y, dx * step, dy * step, local.dead, walls);
       }
     }
-    const lightsOut = snapshot ? !!snapshot.lights : !!state.lights_out;
-    const commsOut = snapshot ? !!snapshot.comms : !!state.comms_out;
-    const crisis = snapshot ? snapshot.crisis : state.crisis;
-    const fixing = sabotage.tick(self, walls, local.dead, !!direction || tasks.active || sabotage.active, now);
-    tasks.tick(self, walls, now);
-    const inReach = (point: Point) =>
-      dist(self.x, self.y, point.x, point.y) < USE_RADIUS && lineOfSight(self.x, self.y, point.x, point.y, walls);
+    const inReach = (point: Point) => !vent && mapInteractionReach(self, point, vision, walls);
+    const atVitals = inReach(VITALS);
+    const atSecurity = inReach(SECURITY_CONSOLE);
+    vitals.disabled = !atVitals || tasks.active || sabotage.active;
+    cameras.disabled = !atSecurity || tasks.active || sabotage.active;
+    if (station.open && (vitalsList.hidden ? !atSecurity : !atVitals)) station.close();
+    nearVent = !vent && !station.open && !tasks.active && !sabotage.active ? usableVent(self, verifiedRole, local.dead, vision, walls) : undefined;
+    ventButton.hidden = verifiedRole !== 1 || local.dead;
+    ventButton.disabled = !vent && !nearVent;
+    const ventLabel = vent ? "Leave maintenance (F)" : "Enter maintenance (F)";
+    if (ventButton.textContent !== ventLabel) ventButton.textContent = ventLabel;
+    if (renderedVent !== vent) {
+      renderedVent = vent;
+      const here = vent;
+      ventLinks.replaceChildren(...(here ? here.links.map((id) => {
+        const button = document.createElement("button");
+        const destination = linkedVent(here, id)!;
+        button.type = "button";
+        button.dataset.vent = String(id);
+        button.textContent = destination.room;
+        return button;
+      }) : []));
+    }
+    const fixing = sabotage.tick(self, walls, local.dead, !!direction || station.open || tasks.active || sabotage.active, now, vision, !!vent);
+    tasks.tick(self, walls, now, vision, !!vent || station.open);
     atEmergency = !local.dead && inReach(EMERGENCY);
     emergency.disabled = !atEmergency || meetingPending || tasks.active || state.emergencies_left < 1 || Boolean(crisis || snapshot?.expired_crisis) ||
       state.emergency_ready_at == null || wallTime < state.emergency_ready_at;
     reportTarget = local.dead ? null : bodies.find(inReach)?.death ?? null;
-    report.hidden = !bodies.length;
+    report.hidden = !reportTarget;
     report.disabled = !reportTarget || meetingPending || tasks.active || !!snapshot?.expired_crisis;
-    movement?.tick(now, self, peers);
+    movement?.tick(now, self, peers, !!vent);
     const canKill = verifiedRole === 1 && !local.dead && !!sendKill;
     const radius = canKill ? killRadius(state.settings.kill_distance) : 0;
     const wait = state.kill_ready_at == null ? Infinity :
@@ -209,13 +317,17 @@ export function mountBrowserMap() {
     let closest = radius;
     killTarget = null;
     const dots: CanvasView["dots"] = [];
-    const rows = [];
+    const participants: MapParticipant[] = [];
+    const cameraDots = [];
     for (const player of players) {
       const isMe = player.agent === identity;
       const p = isMe ? self : movement?.position(player.agent, now);
-      rows.push({ seat: player.seat, name: player.name, color: colorHex(player.color), isMe, here: Boolean(p) });
-      if (!p || (player.dead && !local.dead)) continue;
-      if (canKill && !isMe && !player.dead && player.seat !== null) {
+      const participant = { agent: player.agent, dead: player.dead, position: p ? { x: p.x, y: p.y } : null,
+        inVent: isMe ? !!vent : !!(p && "inVent" in p && p.inVent) };
+      participants.push(participant);
+      if (p && !participant.dead && !participant.inVent) cameraDots.push({ x: p.x, y: p.y, color: colorHex(player.color) });
+      if (!p || (!isMe && !mapPlayerVisible({ ...self, dead: local.dead }, participant, vision, walls))) continue;
+      if (canKill && !vent && !isMe && !player.dead && player.seat !== null) {
         const distance = dist(self.x, self.y, p.x, p.y);
         if (distance < closest && lineOfSight(self.x, self.y, p.x, p.y, walls)) {
           closest = distance;
@@ -224,7 +336,7 @@ export function mountBrowserMap() {
       }
       dots.push({
         ...p, keyB64: player.agent, name: player.name, color: colorHex(player.color),
-        dead: player.dead, isMe, hidden: false, isImpostorView: canKill && isMe,
+        dead: player.dead, isMe, hidden: isMe && !!vent, isImpostorView: canKill && isMe && !vent,
       });
     }
     kill.hidden = !canKill;
@@ -233,38 +345,72 @@ export function mountBrowserMap() {
     const killLabel = wait > 0 && Number.isFinite(wait) ? `Kill in ${Math.ceil(wait / 1000)}s` :
       killTarget ? `Kill ${killTarget.name} (Q)` : "Kill (Q)";
     if (kill.textContent !== killLabel) kill.textContent = killLabel;
+    if (station.open && !cameraCanvas.hidden && cameraContext) drawCameras(cameraContext, cameraDots, walls);
+    if (station.open && !vitalsList.hidden) {
+      const lines = players.map((player, index) => {
+        const condition = player.dead ? "Deceased" : participants[index].position ? "Alive" : "Disconnected";
+        return player.name + " · " + condition + (player.role === 0 ? " · Verified crew" : player.role === 1 ? " · Verified impostor" : "");
+      });
+      const nextLabel = JSON.stringify(lines);
+      if (nextLabel !== vitalsLabel) {
+        vitalsLabel = nextLabel;
+        vitalsList.replaceChildren(...lines.map((text) => {
+          const item = document.createElement("li");
+          item.textContent = text;
+          return item;
+        }));
+      }
+    }
     draw(ctx, {
-      dots, walls, airlockDoors, closedDoors: DOORS.filter((door) => closed.includes(door.room)).map((door) => door.wall),
+      dots, walls, airlockDoors, closedDoors,
       bodies, atEmergency, lightsOut, atLights: fixing.atLights, atComms: fixing.atComms, commsOut,
-      atVitals: false, atSecurity: false, crisis, killRadius: radius, nearVent: null,
+      atVitals, atSecurity, crisis, killRadius: radius, nearVent: nearVent?.id ?? null,
       myTasks: commsOut ? [] : assigned, myDone: tasks.done,
       taskHold: fixing.progress === null ? null : { ...self, progress: fixing.progress },
       tasksDoneTotal: state.tasks_done, taskTarget: state.task_target,
-      vision: sabotageVision((verifiedRole === 1 ? state.settings.impostor_vision : state.settings.crew_vision) ?? 0,
-        verifiedRole, local.dead, lightsOut),
+      vision, minimapTasks: commsOut ? [] : state.tasks.map((task) => task.id),
     });
     const transportStatus = movement?.connected ? "Movement connected" : "Movement reconnecting · you can still explore";
     if (status.textContent !== transportStatus) status.textContent = transportStatus;
     const room = roomAt(self.x, self.y)?.name ?? "Corridor";
     if (location.textContent !== room) location.textContent = room;
+    if (view) view = { ...view, roleCommit: snapshot?.role_commit ?? null, players: participants, walls, closedDoors: [...closedDoors, ...airlockDoors], lightsOut, visionRadius: vision,
+      occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y, walls) };
+    if (view && onVoiceSample && now - lastVoiceSample >= 100) {
+      lastVoiceSample = now;
+      onVoiceSample(view);
+    }
+    const rows = dots.map(({ keyB64, name, color, isMe }) => ({ keyB64, name, color, isMe }));
     const label = JSON.stringify(rows);
     if (label !== rosterLabel) {
       rosterLabel = label;
       roster.replaceChildren(...rows.map((row) => {
         const item = document.createElement("li");
         item.style.setProperty("--player-color", row.color);
-        item.textContent = row.name + (row.isMe ? " (you)" : row.here ? " · Connected" : " · Offline");
+        item.textContent = row.name + (row.isMe ? " (you)" : "");
         return item;
       }));
     }
   }
 
   return {
-    update({ authenticated, state: latest, dna, lobby, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, callMeeting, requestKill, toBytes }: MapUpdate) {
-      const usable = authenticated && dna && agent && latest && lobby &&
+    snapshot: () => view,
+    update({ authenticated, paused, state: latest, dna, lobby, sabotage: latestSabotage, identity: agent, sign, hash, role, submit, submitScan, callMeeting, requestKill, toBytes }: MapUpdate) {
+      if (!authenticated || !latest || !agent || !lobby) view = null;
+      else if (view?.lobby !== lobby || view.identity !== agent || view.phase !== latest.phase || latest.phase !== "playing" || paused) {
+        view = { lobby, roleCommit: latestSabotage?.snapshot.lobby === lobby ? latestSabotage.snapshot.role_commit : null, phase: latest.phase, identity: agent, walls: WALLS, closedDoors: [], lightsOut: false, visionRadius: null,
+          players: latest.players.map((player) => ({ agent: hash(player.key), dead: player.dead, position: null, inVent: false })),
+          occluded: (from, to) => !lineOfSight(from.x, from.y, to.x, to.y) };
+      }
+      const usable = !paused && authenticated && dna && agent && latest && lobby &&
         latest.phase === "playing" && Number.isInteger(latest.my_seat);
       if (!usable || !latest || !agent || !dna || !lobby) {
+        if (vent) changeVent(undefined, false);
+        nearVent = undefined;
+        ventButton.disabled = true;
+        if (!authenticated || !latest || latest.phase === "ended" || latest.phase === "lobby") scope = null;
         panel.hidden = true;
+        if (station.open) station.close();
         keys.clear();
         if (frame) cancelAnimationFrame(frame);
         frame = 0;
@@ -282,6 +428,12 @@ export function mountBrowserMap() {
       const nextScope = JSON.stringify([dna, lobby, agent, latest.my_seat]);
       if (scope !== nextScope) {
         movement?.stop();
+        if (vent) changeVent(undefined, false);
+        nearVent = undefined;
+        ventButton.disabled = true;
+        keys.clear();
+        if (station.open) station.close();
+        lastDead = false;
         scope = nextScope;
         pendingKill = null;
         meetingPending = false;
@@ -299,7 +451,7 @@ export function mountBrowserMap() {
       contactMeeting = callMeeting;
       sendKill = requestKill;
       players = latest.players.filter((player) => Number.isInteger(player.seat)).map((player) => ({
-        name: player.name, seat: player.seat, dead: player.dead, color: player.color, agent: hash(player.key),
+        name: player.name, seat: player.seat, dead: player.dead, color: player.color, role: player.role, agent: hash(player.key),
       }));
       peers.clear();
       for (const player of players) if (player.agent !== identity) peers.add(player.agent);
@@ -311,8 +463,8 @@ export function mountBrowserMap() {
       const objectives = browserAssignments(latest.tasks, latest.task_target, latest.player_count - latest.impostor_count);
       assigned = role != null ? objectives.map((task) => task.id) : [];
       tasks.update({
-        scope: nextScope, role, assigned: objectives, done: latest.my_tasks_done, submit,
-        disrupted: selectedSabotage ? !!selectedSabotage.snapshot.comms : !!latest.comms_out,
+        scope: nextScope, role, assigned: objectives, done: latest.my_tasks_done, submit, submitScan,
+        disrupted: !!selectedSabotage?.snapshot.comms,
       });
       panel.hidden = false;
       if (!frame) {

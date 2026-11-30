@@ -1,4 +1,5 @@
 import { scanGame, startMiniGame, type MiniGame } from "../game/minigames.js";
+import { mapPointVisible } from "./map-view.js";
 import { dist, lineOfSight, TASKS, USE_RADIUS, type TaskDef, type Wall } from "../game/world.js";
 import type { Point } from "./movement-wire.js";
 
@@ -9,6 +10,7 @@ type TaskState = {
   done: number[];
   disrupted: boolean;
   submit?: (id: number) => Promise<void>;
+  submitScan?: () => Promise<void>;
 };
 
 export const BROWSER_TASK_COUNTS = [1, 3, 6, TASKS.length];
@@ -28,13 +30,13 @@ export function browserAssignments(published: { id: number }[], target: number, 
   return TASKS.filter((task) => ids.has(task.id));
 }
 
-export function nearbyTask(point: Point, tasks: TaskDef[], done: ReadonlySet<number>, walls: Wall[]) {
+export function nearbyTask(point: Point, tasks: TaskDef[], done: ReadonlySet<number>, walls: Wall[], vision: number | null = null) {
   let nearest: TaskDef | undefined;
   let distance = USE_RADIUS;
   for (const task of tasks) {
     if (done.has(task.id)) continue;
     const candidate = dist(point.x, point.y, task.x, task.y);
-    if (candidate < distance && lineOfSight(point.x, point.y, task.x, task.y, walls)) {
+    if (candidate < distance && lineOfSight(point.x, point.y, task.x, task.y, walls) && mapPointVisible(point, task, vision, walls)) {
       nearest = task;
       distance = candidate;
     }
@@ -42,7 +44,7 @@ export function nearbyTask(point: Point, tasks: TaskDef[], done: ReadonlySet<num
   return nearest;
 }
 
-export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement, repairAtPlayer: () => boolean) {
+export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement, repairAtPlayer: () => boolean, playCompletion: (scan: boolean) => void) {
   const use = panel.querySelector<HTMLButtonElement>("#use-console")!;
   const list = panel.querySelector<HTMLElement>("#console-tasks")!;
   const dialog = panel.querySelector<HTMLDialogElement>("#console-game")!;
@@ -65,15 +67,19 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
   function open() {
     if (!nearby || game || sending || state?.role == null || state.disrupted) return;
     const now = performance.now();
-    game = nearby.scan ? scanGame(nearby.id, nearby.name, now, false) : startMiniGame(nearby.id, nearby.name, now);
+    if (nearby.scan && state.role === 0 && !state.submitScan) return;
+    // The fake scan uses the same prompt to preserve the crew cover story.
+    game = nearby.scan ? scanGame(nearby.id, nearby.name, now, true) : startMiniGame(nearby.id, nearby.name, now);
     heading.textContent = game.title;
     status.textContent = "";
     renderGame();
     dialog.showModal();
   }
 
-  async function act(button: HTMLButtonElement) {
+  async function act(button: HTMLButtonElement, trusted: boolean) {
     if (!game || !state?.submit || state.role == null || sending) return;
+    const scan = state.assigned.some((task) => task.id === game?.taskId && task.scan);
+    if (scan && (!trusted || state.role === 0 && !state.submitScan)) return;
     const now = performance.now();
     if (!game.act(button.dataset, now)) {
       renderGame();
@@ -81,18 +87,22 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
       return;
     }
     const { taskId, title } = game;
-    const { scope, role, submit } = state;
+    const { scope, role, submit, submitScan } = state;
     sending = true;
     dialog.close();
     status.textContent = "Completing " + title + "…";
     try {
-      if (role === 0) await submit(taskId);
+      if (role === 0) {
+        if (scan) await submitScan!();
+        else await submit(taskId);
+      }
       if (state?.scope === scope && state.role === role) {
         pending.add(taskId);
+        playCompletion(scan);
         status.textContent = title + " complete.";
       }
     } catch {
-      status.textContent = "Task submission failed. Check the connection and use the console again.";
+      if (state?.scope === scope) status.textContent = "Task submission failed. Check the connection and use the console again.";
     } finally {
       sending = false;
     }
@@ -115,7 +125,7 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
   body.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest<HTMLButtonElement>('button[data-act="mg"]');
-    if (button) void act(button);
+    if (button) void act(button, event.isTrusted);
   });
 
   return {
@@ -133,11 +143,11 @@ export function mountBrowserTasks(panel: HTMLElement, canvas: HTMLCanvasElement,
       }
       state = next;
     },
-    tick(self: Point, walls: Wall[], now: number) {
+    tick(self: Point, walls: Wall[], now: number, vision: number | null, inVent: boolean) {
       const assigned = state?.role != null && !state.disrupted ? state.assigned : [];
       for (const id of state?.done ?? []) pending.delete(id);
       done = new Set([...(state?.done ?? []), ...pending]);
-      nearby = assigned.length ? nearbyTask(self, assigned, done, walls) : undefined;
+      nearby = assigned.length && !inVent ? nearbyTask(self, assigned, done, walls, vision) : undefined;
       use.disabled = !nearby || sending;
       const label = nearby ? "Use " + nearby.name + " (E)" : "Use console (E)";
       if (use.textContent !== label) use.textContent = label;

@@ -207,19 +207,23 @@ export function scanGame(taskId: number, title: string, now: number, publicRevea
   const startedAt = now;
   const pct = (n: number) => Math.min(100, ((n - startedAt) / SCAN_HOLD_MS) * 100);
   const ready = (n: number) => n - startedAt >= SCAN_HOLD_MS;
+  const confirmation = publicReveal ? "Confirm public scan" : "Confirm scan";
   return {
     taskId,
     title,
     html: (now) => `<p class="muted">Stand still in the scanner.${publicReveal ? " This shows everyone your role — for good." : ""}</p>
       <div class="mg-gauge"><div class="mg-fill" style="width:${pct(now)}%"></div></div>
       <button class="primary" data-act="mg" data-mg="scan" ${ready(now) ? "" : "disabled"}>${
-        ready(now) ? "Confirm scan" : "Scanning…"
+        ready(now) ? confirmation : "Scanning…"
       }</button>`,
     frame: (root, now) => {
       const fill = root.querySelector<HTMLElement>(".mg-fill");
       if (fill) fill.style.width = `${pct(now)}%`;
       const btn = root.querySelector<HTMLButtonElement>('[data-mg="scan"]');
-      if (btn) btn.disabled = !ready(now);
+      if (btn && ready(now) && btn.disabled) {
+        btn.disabled = false;
+        btn.textContent = confirmation;
+      }
     },
     act: (data, now) => data.mg === "scan" && ready(now),
   };

@@ -45,7 +45,7 @@ function click(browser, id, kind = null) {
     const button = document.getElementById(id);
     if (!button || button.disabled || button.hidden) return false;
     if (kind) {
-      delete window.repeatableAction;
+      window.removeEventListener('imposter:action', window.repeatableReceiver);
       const receive = event => {
         if (event.detail.kind !== kind) return;
         window.removeEventListener('imposter:action', receive);
@@ -53,6 +53,7 @@ function click(browser, id, kind = null) {
         window.repeatableAction = Object.values(kind === 'start'
           ? record.role_commit : record.signed_action.hashed.hash);
       };
+      window.repeatableReceiver = receive;
       window.addEventListener('imposter:action', receive);
     }
     button.click();
@@ -68,7 +69,7 @@ function typeCode(browser, value) {
   }, value);
 }
 
-function exactView(browser, lobby, commit) {
+export function exactView(browser, lobby, commit) {
   return native(browser, 'get_authoritative_game_view', {
     expected_lobby: raw(lobby), expected_role_commit: raw(commit),
   });
@@ -79,8 +80,9 @@ function matchesRoster(snapshot, agents) {
     && agents.every(agent => snapshot.players.some(player => hash(player.key) === agent));
 }
 
-export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false}) {
-  const [host, guestA, guestB, firefox] = browsers;
+export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false, voice = null}) {
+  const [, guestA, guestB] = browsers;
+  let host = browsers[0], firefox = browsers[3];
   const seatCount = fourPlayer ? 4 : 3;
   const fixtureNames = fourPlayer ? [names[0], names[1], 'Map Chrome B', names[2]] : names;
   await step('FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
@@ -91,8 +93,14 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
   await Promise.all(browsers.map((browser, i) => prepareMovement(browser, fixtureNames[fourPlayer ? i : [0, 1, 1, 2][i]])));
 
   async function uiAction(browser, button, kind) {
-    await until(() => click(browser, button, kind));
-    const value = hash(await until(() => browser.evaluate(() => window.repeatableAction ?? null)));
+    await browser.evaluate(() => { delete window.repeatableAction; });
+    let retryAt = 0;
+    const value = hash(await until(async () => {
+      const result = await browser.evaluate(() => window.repeatableAction ?? null);
+      if (result) return result;
+      if (Date.now() >= retryAt && await click(browser, button, kind)) retryAt = Date.now() + 4000;
+      return null;
+    }));
     assert.match(value, actionCode);
     return value;
   }
@@ -107,7 +115,8 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
 
   async function join(index, lobby, code, roster) {
     const browser = browsers[index];
-    // Wait for the exact Lobby action to propagate before clicking once.
+    // The exact Lobby can be visible before its separate join-code index.
+    // Retry its idempotent join until the installed page receives the native action.
     await waitRoster(browser, lobby, roster.slice(0, -1));
     await typeCode(browser, code);
     const joinAction = await uiAction(browser, 'join-lobby', 'join');
@@ -127,6 +136,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     }
     await Promise.all(memberIndexes.map(i => waitRoster(browsers[i], lobby, memberIndexes)));
     await step(prefix + '_LOBBY_CHAT', () => checkChat(memberIndexes.map(i => browsers[i]), until, prefix));
+    await voice?.lobby(prefix, memberIndexes);
     const commit = await step(prefix + '_START_ROUND_BUTTON_AND_NATIVE_COMMIT', async () => {
       const action = await uiAction(browsers[0], 'start-round', 'start');
       assert.notEqual(action, lobby);
@@ -224,6 +234,7 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
         return {meeting: hash(snapshot.active_meeting.meeting), result: snapshot.result, roster: view.seats.map(seat => hash(seat.agent))};
       })));
     });
+    await voice?.results(prefix, memberIndexes);
     return {commit, root, final};
   }
 
@@ -269,6 +280,9 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     await denied(guestA, 'join_browser_lobby', {code: first.code, display_name: 'Guest'}, /game full/i);
   });
   const old = await play('GAME_1', first.lobby, [0, 2, 3]);
+  // The voice acceptance restarts both profiles during the first lobby.
+  host = browsers[0];
+  firefox = browsers[3];
 
   await step('COMPLETED_LOBBY_REJECTS_NEW_MEMBERS_AND_TASKS', async () => {
     await until(async () => (await state(firefox, first.lobby)).phase === 'ended');
@@ -292,8 +306,8 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     return {lobby, code: snapshot.code};
   });
   await step('GAME_2_CHROMIUM_AND_FIREFOX_JOIN_WITH_DISTINCT_IDENTITIES', async () => {
-    await join(1, second.lobby, second.code, [0, 1]);
-    await join(3, second.lobby, second.code, [0, 1, 3]);
+    await step('GAME_2_REPLACEMENT_CHROMIUM_JOIN', () => join(1, second.lobby, second.code, [0, 1]));
+    await step('GAME_2_RETURNING_FIREFOX_JOIN', () => join(3, second.lobby, second.code, [0, 1, 3]));
     await denied(host, 'start_browser_round', raw(first.lobby), /stale lobby/i);
   });
 

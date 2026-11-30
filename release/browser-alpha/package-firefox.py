@@ -2,53 +2,21 @@
 """Package and verify the unsigned Firefox desktop development add-on."""
 
 from argparse import ArgumentParser
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
-from zipfile import BadZipFile, ZipFile
-import json
+from zipfile import BadZipFile
 
-from package import archive_extension, digest, require, verify_public_bytes
+from package import archive_extension, check_extension, digest, require
 
 ADDON = "firefox-desktop-hwc.zip"
-ALLOWED_DIRS = {"assets", "background", "content", "icons", "inject", "lib", "offscreen", "popup"}
-ALLOWED_SUFFIXES = {".css", ".html", ".js", ".png", ".svg", ".wasm"}
 
 
 def verify(root):
     path = root / ADDON
     require((root / "SHA256SUMS").read_text() == f"{digest(path)}  {ADDON}\n",
             "Firefox archive checksum differs")
-    with ZipFile(path) as archive:
-        names = set()
-        for member in archive.infolist():
-            name = PurePosixPath(member.filename)
-            require(str(name) == member.filename and not name.is_absolute()
-                    and ".." not in name.parts and member.filename not in names
-                    and not member.is_dir() and (member.external_attr >> 16) == 0o100644,
-                    "Invalid or duplicate Firefox archive member")
-            require(member.filename == "manifest.json"
-                    or (name.parts[0] in ALLOWED_DIRS and name.suffix in ALLOWED_SUFFIXES),
-                    f"Unexpected Firefox asset {member.filename}")
-            names.add(member.filename)
-            verify_public_bytes(archive.read(member), member.filename)
-
-        manifest = json.loads(archive.read("manifest.json"))
-        require(manifest.get("manifest_version") == 3
-                and manifest.get("background") == {"scripts": ["background/index.js"]}
-                and manifest.get("browser_specific_settings", {}).get("gecko", {}).get("id"),
-                "Expected Firefox Manifest V3 background script and Gecko add-on ID")
-        require("offscreen" not in manifest.get("permissions", [])
-                and not {"offscreen/offscreen.html", "offscreen/offscreen.js",
-                         "offscreen/sqlite-worker.js"} & names,
-                "Chromium offscreen dependencies in Firefox package")
-        expected = {
-            "background/index.js", "content/index.js", "inject/index.js",
-            "offscreen/ribosome-worker.js", "offscreen/sqlite3.wasm", "popup/index.html",
-        } | set(manifest.get("icons", {}).values())
-        require(expected <= names, f"Missing Firefox assets {sorted(expected - names)}")
-        require(archive.read("offscreen/sqlite3.wasm").startswith(b"\0asm\1\0\0\0"),
-                "Invalid SQLite WebAssembly asset")
+    check_extension(path, firefox=True)
 
 
 def build(source, output):

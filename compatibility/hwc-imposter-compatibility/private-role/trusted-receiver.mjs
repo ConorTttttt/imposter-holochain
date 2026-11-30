@@ -235,7 +235,7 @@ export function createRestrictedRoleService(s){
      outboundRequests.delete(replyKey);
      // SECURE EXTENSION-LOCAL RECEIVE ONLY: do not execute the coordinator
      // with local ChainAuthor as a substitute for verified remote provenance.
-     return Object.freeze({role,seat:packet.seat,roleCommit:packet.commit,
+     return Object.freeze({role,seat:packet.seat,roleCommit:packet.commit,opening:plaintext,
        coordinatorInvoked:false});
    },
  });
