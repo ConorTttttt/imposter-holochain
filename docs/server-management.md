@@ -40,6 +40,18 @@ Updates and rollback require the exact existing host binding, hApp and DNA, HWC 
 
 A different native DNA, gateway schema or HWC package needs a separately verified candidate. Expect a different hApp installation or dedicated browser profiles when changing DNA. Preserve the original profile and candidate for rollback. [Backup and recovery](server-backup-and-recovery.md)
 
+## Build a verified archive on Ubuntu CI
+
+The repository’s Ubuntu server deployment workflow can build a package for an operator profile that already signed the installer’s HTTPS challenge. Use the public key and seed from that installation’s protected `config/progress.json`. The build takes these two public values and the exact reviewed Git revision as inputs.
+
+```bash
+gh workflow run server-deployment.yml --ref feature/automated-server-deployment \
+  -f revision="$REVIEWED_COMMIT" -f host_key="$HOST_PUBLIC_KEY" -f network_seed="$HOST_BOUND_SEED"
+gh run download "$RUN_ID" --name imposter-host-bound-operator-package
+```
+
+Review the run and record the two SHA-256 values in its `release-record.json`. Resume the same installation with the resulting `imposter-operator.tar.gz`, `--artifact-sha256` and `--manifest-sha256`. Use that release origin and browser profile for subsequent host access. [Release acquisition and enrolment](server-quickstart.md)
+
 ## Optional ICE and TURN
 
 Direct WebRTC is the default when `voice` is enabled. Set `stun` to a list such as `["stun:turn.example.org:3478"]` for approved address discovery. To enable dedicated TURN, set `turn` to the following and use a concrete local IPv4 address in the deployment’s `bind` field.
