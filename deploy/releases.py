@@ -32,8 +32,8 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def command(args, **kwargs):
-    return subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+def command(args, *, check=True, **kwargs):
+    return subprocess.run([str(arg) for arg in args], check=check, **kwargs)
 
 
 def atomic_write(path, value, mode=0o600):

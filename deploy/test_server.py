@@ -64,6 +64,9 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_read_only_probe_can_allow_a_nonzero_exit(self):
+        self.assertEqual(releases.command(["false"], check=False).returncode, 1)
+
     def test_bad_archive_digest_prevents_copy(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)

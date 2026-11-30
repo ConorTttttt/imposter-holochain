@@ -146,8 +146,15 @@ def bootstrap(base, config, args, imported):
     extension = downloads / "chromium-hwc.zip"
     progress = phase(base)
     if not extension.exists():
-        bootstrap_extension(base, config, args, extension, imported)
-        set_phase(base, bootstrap_extension=releases.digest(extension))
+        with tempfile.TemporaryDirectory(dir=downloads, prefix=".enrol-") as stage:
+            pending = Path(stage) / extension.name
+            bootstrap_extension(base, config, args, pending, imported)
+            checksum = releases.digest(pending)
+            expected = progress.get("bootstrap_extension")
+            check(expected is None or expected == checksum, "Rebuilt bootstrap HWC bytes differ from the saved checksum")
+            set_phase(base, bootstrap_extension=checksum)
+            pending.rename(extension)
+            releases.sync_dir(downloads)
     check(releases.digest(extension) == phase(base).get("bootstrap_extension"), "Bootstrap HWC extension checksum differs")
     if imported:
         check(releases.digest(imported / "package/chromium-hwc.zip") == releases.digest(extension),

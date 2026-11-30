@@ -18,13 +18,13 @@ sudo imposter-server logs --instance imposter --service native --lines 100
 | Browser shows a key without a valid proof | Load the exact Chromium extension and approve the origin. Reconnect and copy the signed identity after setup reloads. If the challenge expired, resume with `--refresh-challenge` and re-sign. |
 | Release verification fails | Recheck all digests against the independent release record and ensure it is a complete operator package at the reviewed commit. Use the pinned gateway artifact and a genuine host-bound build. |
 | HWC sees a different installed DNA | Use the exact host profile that signed the challenge. For a new DNA, use a separate browser profile and installation. Keep the earlier profile for rollback. |
-| Native service is down after reboot | Check the filesystem is mounted, then inspect the two native authority journals and the Nix runtime paths. The service expects the original state, word-for-word hApp binding, bootstrap and relay settings, and saved Lair credential. |
+| Native service is down after reboot | Check the filesystem is mounted, then inspect the two native authority journals and the Nix runtime paths. The service expects the original state, matching hApp checksum, bootstrap and relay settings, and saved Lair credential. |
 | Relay is unavailable | Check that gateway and native services are active, native cells report the expected DNA, and the relay can read the instance gateway SQLite database. Inspect the relay log and retry `restart`. |
 | TURN allocation fails | Check listener and relay IPs, public address mapping, UDP media range, firewall and host DNS. Run browser-selected ICE candidate and audio tests from the player networks. |
 
 ## Verify multiplayer separately
 
-`doctor` checks release hashes, files, certificates, DNS, isolated admin listeners, expected native DNA, WebSocket upgrades, optional STUN binding and an authenticated TURN allocation. It does not run a match or verify decoded microphone audio.
+`doctor` checks release hashes, files, certificates, DNS, isolated admin listeners, expected native DNA, WebSocket upgrades, optional STUN binding and an authenticated TURN allocation. Match and decoded microphone audio checks belong to the separate multiplayer acceptance procedure.
 
 On a disposable installed candidate, enrol the genuine host and separate guest profiles with both Chromium and Firefox. Install the exact hApp and admit each guest using their public key. Exercise the full four-player scenario, restart the browsers with their profiles intact, check history, and repeat with a replacement guest. Verify direct and forced-TURN audio when TURN acceptance is in scope. Record the release manifest SHA-256 and browser results separately from infrastructure checks. The reviewed operator harness and setup instructions can be run against the instance’s public config, private operator config, release package, native ports and separately prepared browser profiles. [Complete acceptance procedure](browser-complete-release.md) · [Mixed browser harness](browser-unified-release.md)
 

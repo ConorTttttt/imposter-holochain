@@ -7,8 +7,6 @@ on:
       - 'release/browser-alpha/**'
       - 'docs/server-*.md'
       - '.github/workflows/server-deployment.yml'
-  push:
-    branches: [feature/automated-server-deployment]
   workflow_dispatch:
 
 permissions:
