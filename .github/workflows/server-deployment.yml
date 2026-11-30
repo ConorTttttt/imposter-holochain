@@ -34,5 +34,6 @@ jobs:
       - name: Service diagnostics
         if: failure()
         run: |
+          sudo ss -lntup
           sudo systemctl list-units 'imposter-ci-check-*' --all --no-pager
           sudo journalctl -u imposter-ci-check-proxy -u imposter-ci-check-turn -n 80 --no-pager

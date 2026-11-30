@@ -8,9 +8,11 @@ import pwd
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 
 from releases import RELEASE_ROOT, TOOLS, atomic_write, command, install_node, write_json
 from settings import check, Error, operator_config, platform_check, public_config
@@ -21,6 +23,19 @@ CLI = Path("/usr/local/bin/imposter-server")
 DEPENDENCIES = ("git", "python3", "jq", "nix-bin", "nix-setup-systemd", "caddy", "openssl", "ca-certificates",
                 "libssl3t64", "libstdc++6", "libgcc-s1", "zlib1g", "iproute2", "util-linux", "xz-utils")
 SAFE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def proxy_environment():
+    env = {}
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        if value := os.environ.get(name):
+            endpoint = urlsplit(value)
+            if endpoint.scheme in ("http", "https") and endpoint.hostname and endpoint.username is None:
+                env[name] = value
+    for name in ("no_proxy", "NO_PROXY"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    return env
 
 
 def service_names(config):
@@ -124,7 +139,7 @@ def install_apt(missing):
     check(not any(active(unit) for unit in protected_units), "An unmanaged Caddy or TURN service is already active")
     check(not service_packages or not (policy.exists() or policy.is_symlink()),
           "An apt service policy already exists. Install missing Caddy/coturn packages using that policy, then resume.")
-    env = {**SAFE_ENV, "DEBIAN_FRONTEND": "noninteractive"}
+    env = {**SAFE_ENV, **proxy_environment(), "DEBIAN_FRONTEND": "noninteractive"}
     command(["apt-get", "update"], env=env)
     apt_simulate(missing)
     # Ubuntu packages normally start their default units on install. Prevent
@@ -243,18 +258,20 @@ def install_entrypoint(base, config):
         CLI.symlink_to(launcher)
 
 
-def shell_as(user, home, base, args, **kwargs):
+def shell_as(user, home, base, args, *, use_proxy=False, **kwargs):
     env = {**SAFE_ENV, "HOME": str(home), "USER": user, "LOGNAME": user,
            "NODE_EXTRA_CA_CERTS": "/etc/ssl/certs/ca-certificates.crt",
            "PATH": str(base / "toolchain/node/bin") + ":" + SAFE_ENV["PATH"],
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
            "PYTHONDONTWRITEBYTECODE": "1"}
+    if use_proxy:
+        env.update(proxy_environment())
     return command(args, user=user, group=user, extra_groups=[], env=env, cwd=home, **kwargs)
 
 
 def builder(base, config):
     def run(args, **kwargs):
-        return shell_as(builder_user(config), base / "build", base, args, **kwargs)
+        return shell_as(builder_user(config), base / "build", base, args, use_proxy=True, **kwargs)
     return run
 
 
@@ -281,10 +298,23 @@ def layout(base, config, *, restored=False):
     account(build_user, base / "build")
     own_dir(base / "build", 0o750, build_user)
     own_dir(base / "state/gateway", 0o700, game_user)
+    if config["turn"]:
+        turn = base / "state/turn"
+        own_dir(turn, 0o700, game_user)
+        database = turn / "turndb"
+        if not database.exists():
+            with tempfile.TemporaryDirectory(dir=turn, prefix=".init-") as stage:
+                pending = Path(stage) / database.name
+                with sqlite3.connect(pending) as connection:
+                    connection.executescript(Path("/usr/share/coturn/schema.sql").read_text())
+                pending.chmod(0o600)
+                owner = pwd.getpwnam(game_user)
+                os.chown(pending, owner.pw_uid, owner.pw_gid)
+                pending.rename(database)
     if restored:
         for path in (base / "state").rglob("*"):
             if path.is_file() or path.is_dir():
-                if path == base / "state/gateway" or path.is_relative_to(base / "state/gateway") or path.parts[len(base.parts) + 1].startswith("native"):
+                if path == base / "state/gateway" or path.is_relative_to(base / "state/gateway") or path.is_relative_to(base / "state/turn") or path.parts[len(base.parts) + 1].startswith("native"):
                     owner = pwd.getpwnam(game_user)
                     os.chown(path, owner.pw_uid, owner.pw_gid)
                     path.chmod(0o700 if path.is_dir() else 0o600)
@@ -362,6 +392,8 @@ def turn_config(base, config):
     bind = config["bind"]
     lines = [
         f"realm={turn['host']}", f"listening-ip={bind}", f"relay-ip={bind}",
+        f"pidfile=/run/imposter-{config['name']}-turn/turnserver.pid",
+        f"userdb={base / 'state/turn/turndb'}",
         f"listening-port={turn['port']}", f"min-port={turn['min_port']}", f"max-port={turn['max_port']}",
         "fingerprint", "use-auth-secret", "no-loopback-peers", "no-multicast-peers", "no-cli", "no-tls", "no-dtls",
         "no-tcp-relay", "no-rfc5780", "total-quota=128", "user-quota=8", "log-file=stdout",
@@ -410,7 +442,8 @@ def render_units(base, config):
             extra = credential("turn-secret", secrets_path / "turn-secret") if config["turn"] else ""
         else:
             extra = credential("turn.conf", secrets_path / "turn.conf")
-            writes = ""
+            extra += f"\nRuntimeDirectory=imposter-{config['name']}-turn\nRuntimeDirectoryMode=0700"
+            writes = str(base / "state/turn")
         units[role_unit(config, role)] = template("application.service", ROLE=role, AFTER=after,
                                                   REQUIRES=requires, WRITES=writes, EXTRA=extra)
     services = " ".join(role_unit(config, role) for role in roles)

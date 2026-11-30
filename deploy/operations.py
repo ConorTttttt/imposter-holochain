@@ -441,7 +441,10 @@ def backup_create(base, config, output):
             releases.write_json(index, metadata)
             with tarfile.open(pending, "w:gz") as archive:
                 archive.add(index, arcname="backup.json")
-                for path in (base / "config", base / "state/gateway", base / "state" / metadata["native"]):
+                paths = [base / "config", base / "state/gateway", base / "state" / metadata["native"]]
+                if config["turn"]:
+                    paths.append(base / "state/turn")
+                for path in paths:
                     archive.add(path, arcname=str(path.relative_to(base)), filter=regular_filter)
                 for name in sorted(release_names):
                     package = base / "releases" / name
@@ -515,8 +518,10 @@ def restore(args):
             for item in ("config", "state", "releases"):
                 shutil.move(stage / item, pending / item)
             (pending / "config/secrets").chmod(0o700)
-            for item in ("gateway", metadata["native"]):
-                (pending / "state" / item).chmod(0o700)
+            for item in ("gateway", metadata["native"], "turn"):
+                path = pending / "state" / item
+                if path.is_dir():
+                    path.chmod(0o700)
             for path in (pending / "config/secrets").iterdir():
                 path.chmod(0o600)
             for item in ("progress.json", "operator.json"):

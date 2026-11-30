@@ -118,6 +118,8 @@ def await_ready(base, config, timeout=150):
             all_units(config)
             probe_listeners(config)
             probe_https(base, config, release, local=True)
+            if config["turn"]:
+                turn_probe(base, config, resolve=False)
             return
         except (ValueError, OSError, http.client.HTTPException, subprocess.SubprocessError) as error:
             latest = str(error)
@@ -175,7 +177,7 @@ def stun_probe(url):
     udp_probe(host_name, int(port), verify)
 
 
-def turn_probe(base, config):
+def turn_probe(base, config, *, resolve=True):
     turn = config["turn"]
     secret = (base / "config/secrets/turn-secret").read_bytes().strip()
     def verify(sock):
@@ -192,7 +194,8 @@ def turn_probe(base, config):
         reply, _ = stun_exchange(sock, 4, auth + stun_attribute(0x0D, b"\0" * 4), key)
         check(reply == 0x0104, "TURN allocated a relay address but did not release it")
     udp_probe(config["bind"], turn["port"], verify)
-    socket.getaddrinfo(turn["host"], turn["port"], type=socket.SOCK_DGRAM)
+    if resolve:
+        socket.getaddrinfo(turn["host"], turn["port"], type=socket.SOCK_DGRAM)
 
 
 def service_status(config):

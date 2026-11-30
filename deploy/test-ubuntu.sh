@@ -107,12 +107,21 @@ status=$(curl --noproxy '*' --cacert "$work/ca.crt" --silent --output /dev/null 
 test "$status" = 404
 python3 - "$work/plan.json" <<'PY'
 import sys
+import time
 from pathlib import Path
 sys.path.insert(0, "deploy")
 import diagnostics
 import settings
 plan = settings.read_json(sys.argv[1])
-diagnostics.turn_probe(Path(plan["directory"]), plan)
+deadline = time.monotonic() + 20
+while True:
+    try:
+        diagnostics.turn_probe(Path(plan["directory"]), plan)
+        break
+    except (ValueError, OSError):
+        if time.monotonic() >= deadline:
+            raise
+        time.sleep(1)
 PY
 
 imposter-server status --instance ci-check --json | python3 -c \
