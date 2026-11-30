@@ -12,7 +12,7 @@ sudo imposter-server logs --instance imposter --service native --follow
 sudo imposter-server version --instance imposter
 ```
 
-The independently supervised units are `imposter-NAME-proxy.service`, `imposter-NAME-gateway.service`, `imposter-NAME-native.service`, `imposter-NAME-relay.service` and, if configured, `imposter-NAME-turn.service`. The target groups them and starts at boot when `enable_at_boot` is true. Gateway and relay startup waits for the correct backing services and DNA. Native Lair and gateway credentials are loaded by systemd from owner-only files. Service output goes to journald with per-service rate limits and system journal retention.
+The independently supervised units are `imposter-NAME-proxy.service`, `imposter-NAME-gateway.service`, `imposter-NAME-native.service`, `imposter-NAME-relay.service` and, if configured, `imposter-NAME-turn.service`. The target groups them and starts at boot when `enable_at_boot` is true. The relay waits for the gateway and both native authorities with the installed DNA. Native Lair and gateway credentials are loaded by systemd from owner-only files. Service output goes to journald with per-service rate limits and system journal retention.
 
 ## Access and invitations
 
@@ -51,6 +51,8 @@ gh run download "$RUN_ID" --name imposter-host-bound-operator-package
 ```
 
 Review the run and record the two SHA-256 values in its `release-record.json`. Resume the same installation with the resulting `imposter-operator.tar.gz`, `--artifact-sha256` and `--manifest-sha256`. Use that release origin and browser profile for subsequent host access. [Release acquisition and enrolment](server-quickstart.md)
+
+To test the installer on an isolated GitHub runner, dispatch the same workflow with `-f disposable_install=true` and omit the operator host and seed inputs. The runner creates its own Chromium profile and signs a challenge through HWC. The temporary host-bound package stays on the runner.
 
 ## Optional ICE and TURN
 
