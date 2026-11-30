@@ -153,7 +153,8 @@ def configure_new_nix():
     include = f"include {spec}".encode()
     if include not in current.splitlines():
         separator = b"" if not current or current.endswith(b"\n") else b"\n"
-        atomic_write(nix_conf, current + separator + include + b"\n", 0o644)
+        mode = stat.S_IMODE(nix_conf.stat().st_mode) if nix_conf.exists() else 0o644
+        atomic_write(nix_conf, current + separator + include + b"\n", mode)
 
 
 def install_apt(missing):
@@ -167,7 +168,8 @@ def install_apt(missing):
     check(not any(active(unit) for unit in protected_units), "An unmanaged Caddy or TURN service is already active")
     check(not service_packages or not (policy.exists() or policy.is_symlink()),
           "An apt service policy already exists. Install missing Caddy/coturn packages using that policy, then resume.")
-    env = {**SAFE_ENV, **proxy_environment(), "DEBIAN_FRONTEND": "noninteractive"}
+    env = {**SAFE_ENV, **proxy_environment(), "DEBIAN_FRONTEND": "noninteractive",
+           "NEEDRESTART_MODE": "l"}
     command(["apt-get", "update"], env=env)
     apt_simulate(missing)
     # Ubuntu packages normally start their default units on install. Prevent
