@@ -34,7 +34,7 @@ def capture(instance):
             raise ValueError("Running authority DNA differs from the verified manifest")
         cells[role] = cell["agent_pub_key"]
     unit = f"imposter-{instance}-gateway.service"
-    journal = run("journalctl", "-b", "-u", unit, "--no-pager", "-o", "cat")
+    journal = re.sub(r"\x1b\[[0-9;]*m", "", run("journalctl", "-b", "-u", unit, "--no-pager", "-o", "cat"))
     gateway_keys = set(re.findall(r"\bpubkey=([A-Za-z0-9+/]{43}=)", journal))
     if len(gateway_keys) != 1:
         raise ValueError("Expected one gateway public key in this boot's gateway journal")

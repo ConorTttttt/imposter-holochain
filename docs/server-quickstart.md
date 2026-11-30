@@ -7,7 +7,7 @@ Use Ubuntu 24.04 x86-64, systemd, and at least 4 GiB free. This example creates 
 ```bash
 git clone https://github.com/ConorTttttt/imposter-holochain.git imposter-installer
 cd imposter-installer
-git checkout --detach bbafc8267b7a41ce22bd7d1e307926d9167712b7
+git checkout --detach c0a267a2e6d905a3f84ccc0bfeb4aab443d8fd82
 tail_ip=$(tailscale ip -4)
 tail_name=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
 printf '%s %s\n' "$tail_ip" "$tail_name"
