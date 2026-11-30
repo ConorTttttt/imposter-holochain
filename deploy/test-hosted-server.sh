@@ -100,8 +100,8 @@ printf '%s\n' 'Verified installer startup, restart, native DNA, gateway admissio
 
 # The installer commit has identical browser, gateway, native and extension
 # artifacts. Give that unchanged payload a separate independently verified record.
-mkdir -m 0700 "$work/compatible"
-python3 - "$archive" "$work/compatible" "$record" <<'PY'
+mkdir -m 0700 "$work/compatible" "$work/frontend-update"
+python3 - "$archive" "$work/compatible" "$work/frontend-update" "$record" <<'PY'
 import subprocess
 import sys
 import tarfile
@@ -110,24 +110,35 @@ from pathlib import Path
 sys.path.insert(0, "deploy")
 import operations
 import releases
-archive, output, record = map(Path, sys.argv[1:])
+archive, compatible, frontend_update, record = map(Path, sys.argv[1:])
 pin = releases.read_json(record)
 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-with tempfile.TemporaryDirectory(dir=output) as staging, operations.reviewed_modules() as (_, package, __):
+with tempfile.TemporaryDirectory(dir=compatible) as staging, operations.reviewed_modules() as (_, package, __):
     root = Path(staging)
     releases.unpack(archive, root)
     manifest = releases.package_verify(root, pin["revision"], pin["manifest_sha256"])
     manifest["release_commit"] = revision
-    releases.write_json(root / "release-manifest.json", manifest, 0o644)
-    (root / "SHA256SUMS").write_text(package.checksums(root, set(manifest["artifacts"])))
-    digest = releases.digest(root / "release-manifest.json")
-    releases.package_verify(root, revision, digest)
-    candidate = output / "compatible.tar.gz"
-    with tarfile.open(candidate, "w:gz") as bundle:
-        for path in sorted(root.iterdir()):
-            bundle.add(path, arcname=path.name)
-    releases.write_json(output / "record.json", {"revision": revision, "manifest_sha256": digest,
-                        "artifact_sha256": releases.digest(candidate)})
+
+    def package_candidate(output):
+        releases.write_json(root / "release-manifest.json", manifest, 0o644)
+        (root / "SHA256SUMS").write_text(package.checksums(root, set(manifest["artifacts"])))
+        digest = releases.digest(root / "release-manifest.json")
+        releases.package_verify(root, revision, digest)
+        candidate = output / "compatible.tar.gz"
+        with tarfile.open(candidate, "w:gz") as bundle:
+            for path in sorted(root.iterdir()):
+                bundle.add(path, arcname=path.name)
+        releases.write_json(output / "record.json", {"revision": revision, "manifest_sha256": digest,
+                            "artifact_sha256": releases.digest(candidate)})
+
+    package_candidate(compatible)
+    label = "frontend/browser-demo.html"
+    page = root / label
+    html = page.read_text()
+    assert html.count("</title>") == 1
+    page.write_text(html.replace("</title>", " · Installer update acceptance</title>"))
+    manifest["artifacts"][label] = releases.digest(page)
+    package_candidate(frontend_update)
 PY
 candidate_record="$work/compatible/record.json"
 candidate_rev=$(jq -er .revision "$candidate_record")
@@ -161,3 +172,19 @@ sudo imposter-server status --instance "$name" --json |
   jq -e --arg expected "$manifest" '.active_release.manifest_sha256 == $expected'
 sudo imposter-server doctor --instance "$name" --json
 printf '%s\n' 'Verified live compatible update, failed-activation recovery and rollback on Ubuntu.'
+
+sudo imposter-server ca --instance "$name" --output "$work/instance-ca.crt"
+page=https://game-lab.test:27443/browser-demo.html
+read_page=(curl --fail --silent --show-error --cacert "$work/instance-ca.crt" "$page")
+"${read_page[@]}" > "$work/before.html"
+changed="$work/frontend-update/record.json"
+sudo imposter-server update --instance "$name" --revision "$(jq -er .revision "$changed")" \
+  --archive "$work/frontend-update/compatible.tar.gz" --artifact-sha256 "$(jq -er .artifact_sha256 "$changed")" \
+  --manifest-sha256 "$(jq -er .manifest_sha256 "$changed")"
+"${read_page[@]}" > "$work/updated.html"
+grep -Fq 'Installer update acceptance</title>' "$work/updated.html"
+sudo imposter-server doctor --instance "$name" --json
+sudo imposter-server rollback --instance "$name"
+"${read_page[@]}" > "$work/rolled-back.html"
+cmp "$work/before.html" "$work/rolled-back.html"
+printf '%s\n' 'Verified changed frontend bytes over HTTPS and their restoration after rollback.'
