@@ -198,7 +198,8 @@ def install_apt(missing):
             created = True
             with os.fdopen(fd, "w") as stream:
                 stream.write('#!/bin/sh\ncase "$1" in caddy|caddy.service|coturn|coturn.service) exit 101;; esac\nexit 0\n')
-        command(["apt-get", "install", "-y", "--no-remove", *missing], env=env)
+        command(["apt-get", "install", "-y", "--no-remove",
+                 "-o", "Dpkg::Options::=--force-confold", *missing], env=env)
     finally:
         if created:
             policy.unlink()
@@ -399,7 +400,7 @@ def native_toolchain(base, run_builder, game):
     profile = base / "build/native-environment"
     output = run_builder(["nix", "--extra-experimental-features", "nix-command flakes", "develop",
                           "--no-write-lock-file", "--profile", profile, "git+" + game.as_uri(), "--command",
-                          "bash", "-ec", 'printf "%s\\n" "$PATH"'], capture_output=True, text=True)
+                          "bash", "-ec", 'printf "%s\\n" "$PATH"'], stdout=subprocess.PIPE, text=True)
     bins = [path for path in output.stdout.strip().splitlines()[-1].split(":")
             if re.fullmatch(r"/nix/store/[a-z0-9]{32}-[A-Za-z0-9_.+?-]+/(?:s?bin)", path)]
     check(bins and all(any((Path(path) / tool).is_file() for path in bins) for tool in ("hc", "holochain")),
