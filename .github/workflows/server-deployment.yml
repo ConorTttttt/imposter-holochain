@@ -27,7 +27,7 @@ on:
         description: Run staged multiplayer on a freshly installed GitHub-hosted Ubuntu server
         type: choice
         default: 'off'
-        options: ['off', 'preflight', 'lobby', 'round', 'unified', 'four-player', 'kills', 'sabotage', 'map', 'voice', 'voice-four', 'combined', 'matrix']
+        options: ['off', 'preflight', 'lobby', 'round', 'unified', 'four-player', 'kills', 'sabotage', 'map', 'voice', 'voice-four', 'combined', 'matrix', 'reboot']
       stage_reviewed_gateway:
         description: Copy the pinned gateway artifact to its versioned draft release
         type: boolean
@@ -214,9 +214,15 @@ jobs:
             max-jobs = 2
             cores = 2
       - name: Enrol the host at the installed server origin
-        if: inputs.installed_multiplayer != 'off'
+        if: inputs.installed_multiplayer != 'off' && matrix.stage != 'reboot'
         working-directory: installer-checks
         run: bash deploy/test-installed-multiplayer.sh prepare "$GITHUB_WORKSPACE/hwc"
+      - name: Boot a disposable QEMU Ubuntu VM and enrol its host profile
+        if: matrix.stage == 'reboot'
+        working-directory: installer-checks
+        env:
+          FIREFOX_BIN: ${{ steps.acceptance-firefox.outputs.firefox-path }}
+        run: bash deploy/test-hosted-qemu.sh prepare
       - name: Check the release build inputs
         run: |
           [[ $RELEASE_REVISION =~ ^[0-9a-f]{40}$ ]]
@@ -285,11 +291,15 @@ jobs:
             sudo journalctl -u "$unit" --no-pager | sed -n '1,60p'
           done
       - name: Exercise the installed systemd services with stock browsers
-        if: inputs.installed_multiplayer != 'off'
+        if: inputs.installed_multiplayer != 'off' && matrix.stage != 'reboot'
         working-directory: installer-checks
         env:
           FIREFOX_BIN: ${{ steps.acceptance-firefox.outputs.firefox-path }}
         run: bash deploy/test-installed-multiplayer.sh "$ACCEPTANCE_STAGE" "$GITHUB_WORKSPACE/hwc"
+      - name: Reboot the disposable VM and verify history and TURN media
+        if: matrix.stage == 'reboot'
+        working-directory: installer-checks
+        run: bash deploy/test-hosted-qemu.sh run
       - uses: actions/upload-artifact@v4
         if: always() && inputs.installed_multiplayer != 'off'
         with:

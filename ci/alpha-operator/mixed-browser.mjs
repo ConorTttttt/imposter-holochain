@@ -471,9 +471,10 @@ async function main(config, command) {
   }
   requireCheck(['preflight', 'round', 'lobby', 'history'].includes(command));
   const fixture = config.mode === 'fixture';
+  const installedOnboarding = config.installedRunner && command !== 'history';
   if (fixture) await step('NATIVE_MOVEMENT_RELAY_READY', () => startFixtureRelay(config));
   const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
-  const firstChromiumGuestOnly = config.installedRunner && command !== 'round';
+  const firstChromiumGuestOnly = installedOnboarding && command !== 'round';
   if (firstChromiumGuestOnly) profileLabels.splice(2);
   if (config.acceptanceSuite === 'combined') profileLabels.push('CHROMIUM_REPLACEMENT');
   await step('EXTENSIONS_LOADED', async () => {
@@ -485,7 +486,7 @@ async function main(config, command) {
     if (config.acceptanceSuite === 'combined') browsers.push(await launchChromium(config, config.profiles[4]));
   });
   let preinstalled;
-  if (config.mode === 'operator' && !config.installedRunner) {
+  if (config.mode === 'operator' && !installedOnboarding) {
     preinstalled = await step('EXISTING_OPERATOR_HAPP_AND_BOUND_HOST', async () => {
       const expected = await Promise.all(browsers.map(async (browser, index) => {
         await openSetup(browser, profileLabels[index]);
@@ -495,12 +496,13 @@ async function main(config, command) {
       requireCheck(new Set(expected).size === 4, 'OPERATOR_PROFILE_IDENTITIES_NOT_DISTINCT');
       return expected;
     });
-    await step('OPERATOR_GATEWAY_ADMISSION', () => checkOperatorAdmission(config.admissionDb, preinstalled));
+    if (!config.installedRunner)
+      await step('OPERATOR_GATEWAY_ADMISSION', () => checkOperatorAdmission(config.admissionDb, preinstalled));
   }
   const agents = await step('DISTINCT_LAIR_IDENTITIES_AND_BOUND_HOST', async () => {
     const agents = await Promise.all(browsers.map((browser, index) => {
       if (preinstalled) return connect(browser, profileLabels[index]);
-      if (config.installedRunner && index) return approveInstalledSite(browser, profileLabels[index]);
+      if (installedOnboarding && index) return approveInstalledSite(browser, profileLabels[index]);
       return setup(browser, profileLabels[index]);
     }));
     requireCheck(agents.every(agent => publicKey.test(agent)) && new Set(agents).size === profileLabels.length);
@@ -514,7 +516,7 @@ async function main(config, command) {
       for (const [index, agent] of agents.entries()) await allow(config, 'POST', agent, index === 0);
       await Promise.all(browsers.map(browser => until(() => tap(browser, 'provision'), 40000)));
     });
-  } else if (config.installedRunner) {
+  } else if (installedOnboarding) {
     await step('INSTALLER_GUEST_ADMISSION_AND_HAPP_PROVISIONING', async () => {
       for (const agent of agents.slice(1)) installedRunner(config, 'admit', agent);
       await Promise.all(browsers.map(browser => until(() => tap(browser, 'provision'), 40000)));

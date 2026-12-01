@@ -12,13 +12,17 @@ hwc=$(realpath "$2")
 umask 077
 work="$RUNNER_TEMP/installed-multiplayer"
 evidence="$RUNNER_TEMP/installed-evidence"
+if [[ $mode == history ]]; then evidence="$RUNNER_TEMP/installed-evidence-after"; fi
 base=/srv/imposter-hosted-test
 name=hosted-test
 unit="imposter-$name"
 mkdir -p "$work" "$evidence"
 runner="$PWD/deploy/installed-multiplayer-probe.py"
 audio=false
-case "$scenario" in voice|voice-four|combined) audio=true ;; esac
+case "$scenario" in voice|voice-four|combined|reboot) audio=true ;; esac
+turn=false
+case "$scenario" in voice-four|combined|reboot) turn=true ;; esac
+if [[ $scenario == reboot ]]; then systemd-detect-virt --vm >/dev/null; fi
 
 resource_snapshot() {
   {
@@ -47,11 +51,28 @@ for file, token in (
                                      '(not origin and value == "https://dev-test-bootstrap2.holochain.org/")),'))
 PY
   bind=$(hostname -I | awk '{print $1}')
-  if [[ $scenario == voice-four || $scenario == combined ]]; then
+  if "$turn"; then
     # An isolated documentation address lets the same-runner clients relay
     # through coturn while keeping the installer's peer restrictions intact.
     bind=192.0.2.10
-    sudo ip address add "$bind/32" dev lo
+    if [[ $scenario == reboot ]]; then
+      sudo tee /etc/systemd/system/imposter-hosted-lab-address.service >/dev/null <<'UNIT'
+[Unit]
+Description=Disposable Imposter TURN lab address
+Before=imposter-hosted-test-proxy.service imposter-hosted-test-turn.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/ip address replace 192.0.2.10/32 dev lo
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+      sudo systemctl enable --now imposter-hosted-lab-address.service
+    else
+      sudo ip address add "$bind/32" dev lo
+    fi
     printf '%s turn-lab.test\n' "$bind" | sudo tee -a /etc/hosts >/dev/null
   fi
   printf '%s game-lab.test gateway-lab.test\n' "$bind" | sudo tee -a /etc/hosts >/dev/null
@@ -60,12 +81,12 @@ PY
          frontend_origin:"https://game-lab.test:27443", gateway_origin:"https://gateway-lab.test:27444",
          bootstrap_url:"https://dev-test-bootstrap2.holochain.org/", relay_url:"https://dev-test-bootstrap2.holochain.org/"}
   ' deploy/config.example.json > "$work/plan.json"
-  if [[ $scenario == voice-four || $scenario == combined ]]; then
+  if "$turn"; then
     jq '.turn = {host:"turn-lab.test", port:23478, min_port:49600, max_port:49850, external_ip:null}' \
       "$work/plan.json" > "$work/turn-plan.json"
     mv "$work/turn-plan.json" "$work/plan.json"
   fi
-  if [[ $scenario == voice-four ]]; then
+  if [[ $scenario == voice-four || $scenario == reboot ]]; then
     sudo install -d "/etc/systemd/system/$unit-relay.service.d"
     printf '%s\n' '[Service]' 'Environment=IMPOSTER_VOICE_ICE_POLICY=relay' |
       sudo tee "/etc/systemd/system/$unit-relay.service.d/90-acceptance.conf" >/dev/null
@@ -73,7 +94,7 @@ PY
 
   for role in native gateway; do
     sudo install -d "/etc/systemd/system/$unit-$role.service.d"
-    printf '%s\n' '[Service]' 'Environment=RUST_LOG=warn,kitsune2=debug,iroh::socket::transports::relay::actor=trace,iroh::_events::relay::connected=debug' |
+    printf '%s\n' '[Service]' 'Environment=RUST_LOG=warn,h2hc_linker=info,kitsune2=debug,iroh::socket::transports::relay::actor=trace,iroh::_events::relay::connected=debug' |
       sudo tee "/etc/systemd/system/$unit-$role.service.d/90-acceptance.conf" >/dev/null
   done
 
@@ -121,7 +142,8 @@ PY
 fi
 
 case "$mode" in
-  preflight|lobby|round) browser_mode=$mode; suite='' ;;
+  preflight|lobby|round|history) browser_mode=$mode; suite='' ;;
+  reboot) browser_mode=round; suite='' ;;
   unified|four-player|kills|sabotage|map|voice|voice-four|combined) browser_mode=round; suite=$mode ;;
   *) exit 2 ;;
 esac
@@ -129,10 +151,12 @@ distribution="$RUNNER_TEMP/distribution"
 bundle="$RUNNER_TEMP/operator-release"
 manifest=$(jq -er .manifest_sha256 "$distribution/release-record.json")
 archive_sha=$(jq -er .artifact_sha256 "$distribution/release-record.json")
-/usr/bin/time -f 'elapsed_seconds=%e peak_rss_kib=%M cpu=%P' -o "$evidence/install-resources.txt" \
-  sudo bash deploy/install.sh --config "$work/plan.json" --yes --archive "$distribution/imposter-operator.tar.gz" \
-    --artifact-sha256 "$archive_sha" --manifest-sha256 "$manifest" --host-proof-file "$work/host-proof" \
-    > "$work/install.local.log" 2>&1 || { echo 'INSTALLER_ACTIVATION=FAIL'; exit 1; }
+if [[ $mode != history ]]; then
+  /usr/bin/time -f 'elapsed_seconds=%e peak_rss_kib=%M cpu=%P' -o "$evidence/install-resources.txt" \
+    sudo bash deploy/install.sh --config "$work/plan.json" --yes --archive "$distribution/imposter-operator.tar.gz" \
+      --artifact-sha256 "$archive_sha" --manifest-sha256 "$manifest" --host-proof-file "$work/host-proof" \
+      > "$work/install.local.log" 2>&1 || { echo 'INSTALLER_ACTIVATION=FAIL'; exit 1; }
+fi
 jq -e --arg sha "$manifest" \
   '.phase == "installed" and .active_release.manifest_sha256 == $sha' \
   <(sudo imposter-server status --instance "$name" --json) >/dev/null
@@ -165,13 +189,16 @@ const modules = Object.entries(control).map(([name, expected]) => {
 writeFileSync(output, JSON.stringify({happEmbedsInstalledDna: true, modules}, null, 2) + '\n');
 JS
 cmp "$work/chromium-hwc.zip" "$bundle/chromium-hwc.zip"
-unzip -q "$bundle/firefox-desktop-hwc.zip" -d "$work/firefox-extension"
+unzip -oq "$bundle/firefox-desktop-hwc.zip" -d "$work/firefox-extension"
 jq --arg path "$work/firefox-extension" --arg dna "$(jq -er .game.dna_hash "$bundle/release-manifest.json")" \
   --arg host "$OPERATOR_HOST_KEY" --arg seed "$OPERATOR_NETWORK_SEED" --arg evidence "$evidence" \
-  --arg suite "$suite" --argjson audio "$audio" --arg tone "$work/tone.wav" \
+  --arg suite "$suite" --argjson audio "$audio" --arg tone "$work/tone.wav" --arg scenario "$scenario" \
+  --arg terminal "$work/private-terminal-match.json" \
   '. + {firefoxExtension:$path, dna:$dna, host:$host, seed:$seed, hwcEvidence:$evidence,
         acceptanceSuite:$suite, sabotageFixture:($suite == "sabotage")}
-   | if $audio then .voiceFixture = $tone else . end' "$work/browsers.json" > "$work/round.json"
+   | if $audio then .voiceFixture = $tone else . end
+   | if $scenario == "reboot" then . + {terminalEvidence:$terminal, terminalForceTurn:true} else . end' \
+   "$work/browsers.json" > "$work/round.json"
 
 sudo python3 -I "$runner" network "$evidence/network.json" &
 network_probe=$!
@@ -190,7 +217,7 @@ import sys
 runpy.run_path("ci/alpha-operator/mixed-browser-run.py")["write_test_tone"](sys.argv[1])
 PY
   export PULSE_RUNTIME_PATH="$work/pulse"
-  mkdir "$PULSE_RUNTIME_PATH"
+  mkdir -p "$PULSE_RUNTIME_PATH"
   pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no -n \
     -L "module-native-protocol-unix socket=$PULSE_RUNTIME_PATH/native auth-anonymous=true" \
     -L "module-null-sink sink_name=imposter_voice_fixture" > "$work/pulse.local.log" 2>&1 &
