@@ -120,9 +120,24 @@ async function setup(browser, label) {
 
 async function approveInstalledSite(browser, label) {
   await openSetup(browser, label);
-  const approval = browser.approveSite();
-  await Promise.all([approval, until(() => tap(browser, 'connect'), 15000)]);
-  return until(() => browser.evaluate(() => document.getElementById('public-key')?.value), 28000);
+  try {
+    const approval = browser.approveSite();
+    await Promise.all([approval, until(() => tap(browser, 'connect'), 15000)]);
+  } catch {
+    throw new AcceptanceFailure(label + '_DISPOSABLE_SITE_APPROVAL');
+  }
+  try {
+    return await until(async () => {
+      const key = await browser.evaluate(() => document.getElementById('public-key')?.value);
+      if (key) return key;
+      // The popup has approved the origin. Retry only if the previous browser
+      // connection has finished and returned without a Lair identity.
+      await tap(browser, 'connect');
+      return null;
+    }, 50000);
+  } catch {
+    throw new AcceptanceFailure(label + '_DISPOSABLE_LAIR_CONNECTION');
+  }
 }
 
 function game(browser, fn, payload = null) {
