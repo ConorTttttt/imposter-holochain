@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {checkOperatorAdmission, checkUnusedOperatorGame} from './mixed-browser.mjs';
 import {launchFirefox} from './mixed-browser-drivers.mjs';
 
@@ -71,4 +72,48 @@ test('operator Firefox requires WebDriver to report the exact profile and a brow
   capabilities = {'moz:profile': tmpdir(), 'moz:processID': 12345};
   await assert.rejects(launchFirefox(config, profile), /FIREFOX_PROFILE_OR_PROCESS_UNVERIFIED/);
   assert.equal(calls.filter(([method]) => method === 'DELETE').length, 3);
+});
+
+test('Firefox origin approval waits for the visible button and confirmed popup closure', async t => {
+  const profile = await mkdtemp(join(tmpdir(), 'imposter-approval-test-'));
+  t.after(() => rm(profile, {recursive: true, force: true}));
+  let handle = 'page';
+  let polls = 0;
+  let closed = false;
+  const clicks = [];
+  const button = {
+    textContent: 'Approve', disabled: false,
+    getClientRects: () => polls > 1 ? [{}] : [],
+    click: () => { clicks.push(polls); closed = true; },
+  };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname;
+    let value = null;
+    if (path === '/session') value = {sessionId: 'test', capabilities: {'moz:profile': profile, 'moz:processID': 12345}};
+    if (path.endsWith('/install')) value = 'holochain@holo.host';
+    if (path.endsWith('/window/handles')) {
+      polls++;
+      value = closed ? ['page'] : ['page', 'popup'];
+    }
+    if (path.endsWith('/window')) {
+      if (options.method === 'GET') value = handle;
+      if (options.method === 'POST') handle = JSON.parse(options.body).handle;
+    }
+    if (path.endsWith('/url')) value = 'moz-extension://test/popup/authorize.html';
+    if (path.endsWith('/execute/sync')) {
+      assert.equal(handle, 'popup');
+      const {script} = JSON.parse(options.body);
+      value = runInNewContext(`(() => { ${script} })()`, {
+        document: {getElementById: () => button, querySelectorAll: () => [button]},
+        setTimeout: callback => callback(),
+      });
+    }
+    return {ok: true, json: async () => ({value})};
+  });
+  const browser = await launchFirefox({mode: 'operator', firefoxExtension: '/test/addon'}, profile);
+  await browser.approveSite();
+  assert.deepEqual(clicks, [2]);
+  assert.equal(polls, 3);
+  assert.equal(handle, 'page');
+  await browser.close();
 });
