@@ -59,10 +59,32 @@ def network(output):
         time.sleep(2)
 
 
+def browser_resources(output, browser_runner, geckodriver):
+    peak_rss = 0
+    peak_processes = 0
+    samples = 0
+    while Path(f"/proc/{browser_runner}").exists():
+        rows = [tuple(map(int, line.split())) for line in subprocess.check_output(
+            ["ps", "-e", "-o", "pid=,ppid=,rss="], text=True, timeout=5
+        ).splitlines()]
+        tree = {browser_runner, geckodriver}
+        while descendants := {pid for pid, parent, _ in rows if parent in tree} - tree:
+            tree.update(descendants)
+        rss = [memory for pid, _, memory in rows if pid in tree]
+        peak_rss = max(peak_rss, sum(rss))
+        peak_processes = max(peak_processes, len(rss))
+        samples += 1
+        time.sleep(0.5)
+    output.write_text(json.dumps({"peakAggregateRssKiB": peak_rss, "peakProcessCount": peak_processes,
+                                  "samples": samples}, indent=2) + "\n")
+
+
 if __name__ == "__main__":
     args = sys.argv[2:]
     if sys.argv[1] == "network" and len(args) == 1:
         network(Path(args[0]))
+    elif sys.argv[1] == "browser-resources" and len(args) == 3 and all(pid.isdecimal() for pid in args[1:]):
+        browser_resources(Path(args[0]), int(args[1]), int(args[2]))
     elif sys.argv[1] in ("admit", "revoke") and len(args) == 1 and AGENT.fullmatch(args[0]):
         subprocess.run(["imposter-server", sys.argv[1], "--instance", INSTANCE, "--agent", args[0]],
                        check=True, timeout=15)

@@ -203,14 +203,22 @@ PY
   pactl set-default-sink imposter_voice_fixture
 fi
 "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 > "$work/geckodriver.local.log" 2>&1 &
-children+=("$!")
+driver=$!
+children+=("$driver")
 for attempt in {1..30}; do
   if curl -fsS http://127.0.0.1:4444/status | jq -e .value.ready >/dev/null; then break; fi
   sleep 1
 done
 browser_status=0
 /usr/bin/time -f 'elapsed_seconds=%e peak_single_process_rss_kib=%M cpu=%P' -o "$evidence/browser-resources.txt" \
-  node ci/alpha-operator/mixed-browser.mjs "$browser_mode" "$work/round.json" "$evidence/browser-stages.json" || browser_status=$?
+  node ci/alpha-operator/mixed-browser.mjs "$browser_mode" "$work/round.json" "$evidence/browser-stages.json" &
+browser_runner=$!
+children+=("$browser_runner")
+python3 -I "$runner" browser-resources "$evidence/browser-tree-memory.json" "$browser_runner" "$driver" &
+resource_sampler=$!
+children+=("$resource_sampler")
+wait "$browser_runner" || browser_status=$?
+wait "$resource_sampler"
 for role in native gateway relay; do
   systemctl show "$unit-$role.service" --property=MemoryPeak,CPUUsageNSec > "$evidence/$role-resources.txt"
 done
