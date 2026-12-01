@@ -71,8 +71,9 @@ def ready(process, dna):
     raise RuntimeError("Two native authorities did not report the expected DNA")
 
 
-def smoke(release, commit, report):
-    verified = verify(release, commit, "EPHEMERAL_CI_ONLY")
+def smoke(release, commit, report, manifest_sha256=None):
+    identity = "OPERATOR_SUPPLIED_PUBLIC_INPUT" if manifest_sha256 else "EPHEMERAL_CI_ONLY"
+    verified = verify(release, commit, identity, manifest_sha256=manifest_sha256)
     dna = verified["game"]["dna_hash"]
     with tempfile.TemporaryDirectory(prefix="rc1-native-") as temp:
         logs = Path(temp)
@@ -111,4 +112,5 @@ if __name__ == "__main__":
         with patch("deploy.getpass", return_value=sys.stdin.readline().strip()):
             native_command("run-native", Path(sys.argv[2]), TEST_NETWORK, Path(sys.argv[3]))
     else:
-        smoke(Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]))
+        manifest_sha256 = sys.argv[4] if len(sys.argv) == 5 else None
+        smoke(Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]), manifest_sha256)

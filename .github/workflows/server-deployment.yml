@@ -1,0 +1,309 @@
+name: Ubuntu server deployment
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'release/browser-alpha/**'
+      - 'docs/server-*.md'
+      - '.github/workflows/server-deployment.yml'
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full reviewed complete-browser source revision
+        default: '8dc851efeaefe6103b6aa256749bc1aa96b48730'
+        type: string
+      host_key:
+        description: Public HWC key already authenticated by the operator's installer
+        type: string
+      network_seed:
+        description: Public host-bound network seed recorded by the installer
+        type: string
+      disposable_install:
+        description: Build for a new runner-local Chromium HWC profile and exercise the full installed stack
+        type: boolean
+        default: false
+      installed_multiplayer:
+        description: Run staged multiplayer on a freshly installed GitHub-hosted Ubuntu server
+        type: choice
+        default: 'off'
+        options: ['off', 'preflight', 'lobby', 'round', 'unified', 'four-player', 'kills', 'sabotage', 'map', 'voice', 'voice-four', 'combined', 'matrix', 'reboot']
+      stage_reviewed_gateway:
+        description: Copy the pinned gateway artifact to its versioned draft release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  stage-gateway:
+    if: github.event_name == 'workflow_dispatch' && inputs.stage_reviewed_gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and stage the original reviewed ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin=release/browser-alpha/complete-gateway.json
+          sha=$(jq -er .artifact_sha256 "$pin")
+          tag="browser-complete-gateway-${sha:0:8}"
+          asset="reviewed-gateway-${sha:0:8}.zip"
+          gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx true
+          work=$(mktemp -d)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(jq -er .artifact_id "$pin")/zip" > "$work/$asset"
+          printf '%s  %s\n' "$sha" "$asset" > "$work/SHA256SUMS"
+          (cd "$work" && sha256sum --check SHA256SUMS)
+          unzip -q "$work/$asset" -d "$work/gateway"
+          printf '%s  %s\n' "$(jq -er .pins.sha256 "$pin")" "$work/gateway/h2hc-linker" | sha256sum --check
+          printf '%s  %s\n' "$(jq -er .source_archive_sha256 "$pin")" "$work/gateway/h2hc-linker-source.tar.gz" | sha256sum --check
+          gh release upload "$tag" "$work/$asset" "$work/SHA256SUMS"
+
+  deployment:
+    if: github.event_name != 'workflow_dispatch' || !inputs.stage_reviewed_gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Installer and reviewed release tests
+        run: |
+          bash -n deploy/install.sh
+          bash -n deploy/test-ubuntu.sh
+          node --check deploy/enrol.js
+          python3 -m unittest discover -s deploy -v
+          python3 -m unittest discover -s release/browser-alpha -p '*test.py' -v
+      - name: Disposable Ubuntu systemd, HTTPS and TURN
+        run: sudo IMPOSTER_DISPOSABLE_UBUNTU=1 bash deploy/test-ubuntu.sh
+      - name: Service diagnostics
+        if: failure()
+        run: |
+          sudo ss -lntup
+          sudo systemctl list-units 'imposter-ci-check-*' --all --no-pager
+          sudo journalctl -u imposter-ci-check-proxy -u imposter-ci-check-turn -n 80 --no-pager
+
+  enrolment:
+    if: github.event_name != 'workflow_dispatch' || !inputs.stage_reviewed_gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - id: pins
+        name: Read the reviewed HWC source pin
+        run: printf 'hwc=%s\n' "$(jq -er .hwc_commit release/browser-alpha/pins.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: Holo-Host/holo-web-conductor
+          ref: ${{ steps.pins.outputs.hwc }}
+          path: hwc-enrolment
+          persist-credentials: false
+      - name: Build the pinned Chromium extension
+        run: bash release/browser-alpha/build-extension.sh hwc-enrolment
+      - name: Install Chromium and run origin-approved enrolment
+        run: |
+          (cd hwc-enrolment && npx --no-install playwright install --with-deps chromium)
+          node deploy/test-enrol.mjs hwc-enrolment
+
+  operator-package:
+    if: github.event_name == 'workflow_dispatch' && (inputs.installed_multiplayer != 'off' || inputs.disposable_install || inputs.host_key != '' || inputs.network_seed != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: ${{ fromJSON(inputs.installed_multiplayer == 'matrix' && '["unified","four-player","kills","sabotage","map","voice","voice-four","combined"]' || format('["{0}"]', inputs.installed_multiplayer || 'off')) }}
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASE_REVISION: ${{ inputs.revision }}
+      OPERATOR_HOST_KEY: ${{ inputs.host_key }}
+      OPERATOR_NETWORK_SEED: ${{ inputs.network_seed }}
+      ACCEPTANCE_STAGE: ${{ matrix.stage }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision }}
+          path: source
+          persist-credentials: false
+      - id: pins
+        name: Read the reviewed source pins
+        run: |
+          for name in game_commit hwc_commit node_version; do
+            printf '%s=%s\n' "$name" "$(jq -er ".$name" source/release/browser-alpha/pins.json)" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pins.outputs.game_commit }}
+          path: game
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Holo-Host/holo-web-conductor
+          ref: ${{ steps.pins.outputs.hwc_commit }}
+          path: hwc
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.pins.outputs.node_version }}
+      - uses: actions/checkout@v4
+        with:
+          path: installer-checks
+          persist-credentials: false
+      - uses: browser-actions/setup-firefox@v1
+        if: inputs.installed_multiplayer != 'off'
+        id: acceptance-firefox
+        with:
+          firefox-version: '144.0.2'
+      - name: Prepare genuine installed browser profiles
+        if: inputs.installed_multiplayer != 'off'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -z "$OPERATOR_HOST_KEY$OPERATOR_NETWORK_SEED"
+          gh release download v0.36.0 -R mozilla/geckodriver -p geckodriver-v0.36.0-linux64.tar.gz -D "$RUNNER_TEMP"
+          printf '%s  %s\n' 0bde38707eb0a686a20c6bd50f4adcc7d60d4f73c60eb83ee9e0db8f65823e04 "$RUNNER_TEMP/geckodriver-v0.36.0-linux64.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/geckodriver-v0.36.0-linux64.tar.gz" -C "$RUNNER_TEMP" geckodriver
+          sudo apt-get update
+          sudo apt-get install -y libnss3-tools
+          case "$ACCEPTANCE_STAGE" in
+            voice|voice-four|combined) sudo apt-get install -y pulseaudio pulseaudio-utils ;;
+          esac
+          unset GH_TOKEN
+          bash source/release/browser-alpha/build-extension.sh hwc
+          (cd hwc && npx --no-install playwright install --with-deps chromium)
+      - name: Enrol a disposable runner-local Chromium host
+        if: inputs.disposable_install && inputs.installed_multiplayer == 'off'
+        run: |
+          test -z "$OPERATOR_HOST_KEY$OPERATOR_NETWORK_SEED"
+          bash source/release/browser-alpha/build-extension.sh hwc
+          (cd hwc && npx --no-install playwright install --with-deps chromium)
+          proof="$RUNNER_TEMP/disposable-proof.json"
+          node installer-checks/deploy/test-enrol.mjs hwc "$proof"
+          OPERATOR_HOST_KEY=$(jq -er '.proof | split(".")[0]' "$proof")
+          printf 'OPERATOR_HOST_KEY=%s\nOPERATOR_NETWORK_SEED=g1.%s.%s\n' \
+            "$OPERATOR_HOST_KEY" "$OPERATOR_HOST_KEY" "$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+            substituters = https://holochain-ci.cachix.org https://cache.nixos.org
+            trusted-public-keys = holochain-ci.cachix.org-1:5IUSkZc0aoRS53rfkvH9Kid40NpyjwCMCzwRTXy+QN8= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+            max-jobs = 2
+            cores = 2
+      - name: Enrol the host at the installed server origin
+        if: inputs.installed_multiplayer != 'off' && matrix.stage != 'reboot'
+        working-directory: installer-checks
+        run: bash deploy/test-installed-multiplayer.sh prepare "$GITHUB_WORKSPACE/hwc"
+      - name: Boot a disposable QEMU Ubuntu VM and enrol its host profile
+        if: matrix.stage == 'reboot'
+        working-directory: installer-checks
+        env:
+          FIREFOX_BIN: ${{ steps.acceptance-firefox.outputs.firefox-path }}
+        run: bash deploy/test-hosted-qemu.sh prepare
+      - name: Check the release build inputs
+        run: |
+          [[ $RELEASE_REVISION =~ ^[0-9a-f]{40}$ ]]
+          [[ $OPERATOR_HOST_KEY =~ ^uhCAk[A-Za-z0-9_-]{48}$ ]]
+          [[ $OPERATOR_NETWORK_SEED =~ ^g1\.$OPERATOR_HOST_KEY\.[0-9a-f]{32}$ ]]
+      - name: Verify the reviewed gateway artifact and build for the supplied host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin=source/release/browser-alpha/complete-gateway.json
+          gateway="$RUNNER_TEMP/reviewed-gateway"
+          mkdir "$gateway"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(jq -er .artifact_id "$pin")/zip" > "$gateway/archive.zip"
+          printf '%s  %s\n' "$(jq -er .artifact_sha256 "$pin")" "$gateway/archive.zip" | sha256sum --check
+          unzip -q "$gateway/archive.zip" -d "$gateway"
+          printf '%s  %s\n' "$(jq -er .pins.sha256 "$pin")" "$gateway/h2hc-linker" | sha256sum --check
+          printf '%s  %s\n' "$(jq -er .source_archive_sha256 "$pin")" "$gateway/h2hc-linker-source.tar.gz" | sha256sum --check
+          test "$(git -C source rev-parse HEAD)" = "$RELEASE_REVISION"
+          unset GH_TOKEN
+          bundle="$RUNNER_TEMP/operator-release"
+          mkdir -p "$RUNNER_TEMP/installed-evidence"
+          /usr/bin/time -f 'elapsed_seconds=%e peak_rss_kib=%M cpu=%P' -o "$RUNNER_TEMP/installed-evidence/release-build-resources.txt" \
+          bash source/release/browser-alpha/build.sh game hwc "$OPERATOR_HOST_KEY" "$OPERATOR_NETWORK_SEED" \
+            "$gateway/h2hc-linker" "$bundle" "$gateway/pins.json"
+          manifest_sha=$(sha256sum "$bundle/release-manifest.json" | cut -d ' ' -f 1)
+          python3 source/release/browser-alpha/package.py verify "$bundle" --release-commit "$RELEASE_REVISION" \
+            --manifest-sha256 "$manifest_sha"
+          out="$RUNNER_TEMP/distribution"
+          mkdir "$out"
+          (cd "$bundle" && tar -czf "$out/imposter-operator.tar.gz" -- *)
+          archive_sha=$(sha256sum "$out/imposter-operator.tar.gz" | cut -d ' ' -f 1)
+          jq -n --arg revision "$RELEASE_REVISION" --arg manifest "$manifest_sha" --arg archive "$archive_sha" \
+            '{revision:$revision, manifest_sha256:$manifest, artifact_sha256:$archive}' > "$out/release-record.json"
+          cat "$out/release-record.json"
+      - name: Verify both native authorities and persistent restart on disposable Ubuntu
+        if: inputs.installed_multiplayer == 'off'
+        working-directory: game
+        run: |
+          archive="$RUNNER_TEMP/operator-release"
+          manifest_sha=$(jq -er .manifest_sha256 "$RUNNER_TEMP/distribution/release-record.json")
+          nix develop --no-write-lock-file --command python3 \
+            "$GITHUB_WORKSPACE/installer-checks/ci/alpha-operator/native-smoke.py" \
+            "$archive" "$RELEASE_REVISION" "$RUNNER_TEMP/distribution/native-checks.json" "$manifest_sha"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.disposable_install && inputs.installed_multiplayer == 'off' }}
+        with:
+          name: imposter-host-bound-operator-package
+          path: ${{ runner.temp }}/distribution
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify the installed server and live backup and restore
+        if: inputs.disposable_install && inputs.installed_multiplayer == 'off'
+        env:
+          IMPOSTER_DISPOSABLE_UBUNTU: '1'
+        working-directory: installer-checks
+        run: |
+          bash deploy/test-hosted-server.sh "$RUNNER_TEMP/distribution" "$GITHUB_WORKSPACE/game" "$RUNNER_TEMP/disposable-proof.json"
+      - name: Installed server diagnostics
+        if: failure() && inputs.disposable_install && inputs.installed_multiplayer == 'off'
+        run: |
+          sudo systemctl list-units 'imposter-hosted-test-*' --all --no-pager
+          for role in gateway native relay proxy kitsune; do
+            unit="imposter-hosted-test-$role.service"
+            echo "Initial journal for $unit"
+            sudo journalctl -u "$unit" --no-pager | sed -n '1,60p'
+          done
+      - name: Exercise the installed systemd services with stock browsers
+        if: inputs.installed_multiplayer != 'off' && matrix.stage != 'reboot'
+        working-directory: installer-checks
+        env:
+          FIREFOX_BIN: ${{ steps.acceptance-firefox.outputs.firefox-path }}
+        run: bash deploy/test-installed-multiplayer.sh "$ACCEPTANCE_STAGE" "$GITHUB_WORKSPACE/hwc"
+      - name: Reboot the disposable VM and verify history and TURN media
+        if: matrix.stage == 'reboot'
+        working-directory: installer-checks
+        run: bash deploy/test-hosted-qemu.sh run
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.installed_multiplayer != 'off'
+        with:
+          name: installed-multiplayer-stage-evidence-${{ matrix.stage }}
+          path: ${{ runner.temp }}/installed-evidence/
+          if-no-files-found: warn
+          retention-days: 14

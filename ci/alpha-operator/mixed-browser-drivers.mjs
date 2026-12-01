@@ -1,12 +1,16 @@
 import {createRequire} from 'node:module';
 import {realpathSync} from 'node:fs';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {observeHwcWorker} from './chromium-hwc-diagnostics.mjs';
 
 export async function launchChromium(config, profile) {
   const require = createRequire(join(config.hwc, 'package.json'));
   const {chromium} = require('playwright');
   const extension = config.chromiumExtension;
   const args = [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`];
+  const diagnosticPath = config.installedRunner && config.hwcEvidence && join(config.hwcEvidence, basename(profile) + '-worker.json');
+  if (diagnosticPath) args.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0');
   if (config.mode === 'fixture') {
     // Only the public key of the disposable localhost fixture certificate.
     args.push(`--ignore-certificate-errors-spki-list=${config.fixtureSpki}`);
@@ -19,10 +23,16 @@ export async function launchChromium(config, profile) {
     channel: 'chromium', headless: true, args,
   });
   const page = context.pages()[0] ?? await context.newPage();
+  const closeCapture = diagnosticPath ? await observeHwcWorker(profile, diagnosticPath) : null;
   return {
     navigate: path => page.goto(config.frontend + path, {waitUntil: 'domcontentloaded'}),
     evaluate: (fn, arg) => page.evaluate(fn, arg),
     click: selector => page.locator(selector).click(),
+    async approveSite() {
+      const popup = await context.waitForEvent('page', {timeout: 20000});
+      await popup.waitForURL('chrome-extension://**/popup/authorize.html**');
+      await popup.getByRole('button', {name: 'Approve', exact: true}).click();
+    },
     async holdKey(key, duration) {
       await page.keyboard.down(key);
       try {
@@ -31,7 +41,10 @@ export async function launchChromium(config, profile) {
         await page.keyboard.up(key);
       }
     },
-    close: () => context.close(),
+    async close() {
+      try { await closeCapture?.(); }
+      finally { await context.close(); }
+    },
   };
 }
 
@@ -58,6 +71,7 @@ export async function launchFirefox(config, profile) {
       prefs: {
         'extensions.webextensions.keepStorageOnUninstall': true,
         'extensions.webextensions.keepUuidOnUninstall': true,
+        ...(config.softwareFirefox ? {'gfx.webrender.software': true, 'layers.acceleration.disabled': true} : {}),
         ...(config.voiceFixture ? {
           'media.navigator.streams.fake': true,
           'media.navigator.permission.disabled': true,
@@ -101,6 +115,36 @@ export async function launchFirefox(config, profile) {
           using: 'css selector', value: selector,
         });
         await call('POST', '/element/' + element + '/click', {});
+      },
+      async approveSite() {
+        const original = await call('GET', '/window');
+        const stop = Date.now() + 30000;
+        let prompted;
+        try {
+          do {
+            const handles = await call('GET', '/window/handles');
+            if (prompted && !handles.includes(prompted)) return;
+            for (const handle of prompted ? [] : handles) {
+              if (handle === original) continue;
+              await call('POST', '/window', {handle});
+              if (!/^moz-extension:\/\/[^/]+\/popup\/authorize\.html\b/.test(await call('GET', '/url'))) continue;
+              const clicked = await call('POST', '/execute/sync', {args: [], script: `
+                const button = document.getElementById('approve-btn');
+                if (!button?.getClientRects().length || button.disabled) return false;
+                setTimeout(() => button.click(), 0);
+                return true;
+              `});
+              if (clicked) {
+                prompted = handle;
+                break;
+              }
+            }
+            await delay(200);
+          } while (Date.now() < stop);
+          throw Error('Firefox site approval was not confirmed by popup closure');
+        } finally {
+          await call('POST', '/window', {handle: original});
+        }
       },
       async holdKey(key, duration) {
         const value = key === 'Enter' ? '\uE007' : key;

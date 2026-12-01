@@ -1,0 +1,17 @@
+{
+  "name": "imposter",
+  "directory": "/mnt/holochain/imposter-server",
+  "mode": "lan",
+  "bind": "192.168.1.20",
+  "tls": "internal",
+  "frontend_origin": "https://imposter.example.lan",
+  "gateway_origin": "https://gateway.example.lan",
+  "bootstrap_url": "https://bootstrap.example.org",
+  "relay_url": "https://relay.example.org",
+  "revision": "8dc851efeaefe6103b6aa256749bc1aa96b48730",
+  "ports": {"gateway": 8096, "movement": 8095, "native_a": 33675, "native_b": 33677},
+  "voice": true,
+  "stun": [],
+  "turn": null,
+  "enable_at_boot": true
+}

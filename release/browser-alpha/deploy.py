@@ -10,9 +10,12 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
+import tempfile
+import time
 from urllib.parse import urlsplit
 from zipfile import BadZipFile
 
@@ -129,8 +132,9 @@ def admin_secret(path):
     return value
 
 
-def gateway_environment(public, paths, gateway_port=8090):
-    secret = admin_secret(paths["admin_secret_file"])
+def gateway_environment(public, paths, gateway_port=8090, *, credential=None):
+    secret = admin_secret(paths["admin_secret_file"]) if credential is None else credential
+    require(re.fullmatch(r"[0-9a-f]{64}", secret), "Expected a 32-byte hex gateway admin secret")
     for key in ("gateway_identity_file", "gateway_session_db"):
         require(paths[key].parent.is_dir(), "Create the protected gateway state directory first")
     env = {k: v for k, v in os.environ.items() if not k.startswith("H2HC_LINKER_")}
@@ -145,8 +149,8 @@ def gateway_environment(public, paths, gateway_port=8090):
     return env
 
 
-def run_gateway(root, public, paths, gateway_port=8090):
-    env = gateway_environment(public, paths, gateway_port)
+def run_gateway(root, public, paths, gateway_port=8090, *, credential=None):
+    env = gateway_environment(public, paths, gateway_port, credential=credential)
     os.umask(0o077)
     exe = str((root / GATEWAY).resolve())
     os.execve(exe, [exe, "--address", "127.0.0.1", "--port", str(gateway_port)], env)
@@ -217,14 +221,86 @@ def authority_cells(dna, ports=DEFAULT_AUTHORITY_PORTS):
     return tuple(agents)
 
 
-def native_command(operation, release, public, root, ports=DEFAULT_AUTHORITY_PORTS):
-    verify_native_cli()
-    binding = root / ".imposter-authority.json"
-    config = {
+def native_binding(release, public):
+    return {
         "happ_sha256": digest(release / HAPP),
         "bootstrap_url": public["bootstrap_url"],
         "relay_url": public["relay_url"],
     }
+
+
+def init_native_unattended(release, public, root, ports, credential):
+    """Keep conductors alive while a slow hApp installation completes."""
+    verify_native_cli()
+    require(credential and root.is_dir() and not any(root.iterdir()),
+            "Native initialization requires an empty directory and a Lair credential")
+    os.umask(0o077)
+    app = "imposter-native-authority"
+    happ = (release / HAPP).resolve()
+    dna = load(release / "release-manifest.json")["game"]["dna_hash"]
+    subprocess.run(["hc", "sandbox", "create", "--root", str(root), "--num-sandboxes", "2",
+                    "--directories", "conductor-a,conductor-b", "--in-process-lair",
+                    "network", "--bootstrap", public["bootstrap_url"], "--target-arc-factor", "1",
+                    "quic", public["relay_url"]], cwd=root, check=True)
+    require((root / ".hc").is_file(), "Native initialization did not create sandbox state")
+
+    args = ["hc", "sandbox", "--piped", "--force-admin-ports", ",".join(map(str, ports)), "run", "--all"]
+    with tempfile.TemporaryFile(mode="w+t", errors="replace") as journal, subprocess.Popen(
+            args, cwd=root, text=True, stdin=subprocess.PIPE, stdout=journal, stderr=subprocess.STDOUT,
+            start_new_session=True) as child:
+        def admin(port, *action, timeout=15):
+            return subprocess.run(["hc", "client", "call", "--port", str(port), *action],
+                                  capture_output=True, text=True, timeout=timeout)
+
+        def wait_for(attempt, limit, failure):
+            deadline = time.monotonic() + limit
+            while child.poll() is None and time.monotonic() < deadline:
+                try:
+                    if attempt():
+                        return
+                except subprocess.TimeoutExpired:
+                    pass
+                time.sleep(2)
+            raise ValidationError(failure)
+
+        try:
+            child.stdin.write(credential + "\n")
+            child.stdin.close()
+            for port in ports:
+                wait_for(lambda: admin(port, "list-cells").returncode == 0, 90,
+                         f"Native authority on loopback port {port} did not open its admin interface")
+                install = admin(port, "install-app", "--app-id", app, str(happ), timeout=75)
+                if install.returncode != 0:
+                    require("Websocket error: Timeout" in install.stderr,
+                            f"Native authority on port {port} rejected the verified hApp")
+                    print(f"Native authority on port {port} is still processing the verified hApp", flush=True)
+                wait_for(lambda: admin(port, "enable-app", app).returncode == 0, 300,
+                         f"Native authority on port {port} did not finish installing the verified hApp")
+            authority_cells(dna, ports)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            journal.seek(0, os.SEEK_END)
+            journal.seek(max(0, journal.tell() - 16384))
+            for line in journal:
+                if "lair-keystore connection_url" not in line:
+                    print(line.replace(credential, "[redacted]"), end="", flush=True)
+            raise
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGINT)
+                try:
+                    child.wait(timeout=25)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+    with (root / ".imposter-authority.json").open("x") as target:
+        json.dump(native_binding(release, public), target, sort_keys=True)
+        target.write("\n")
+
+
+def native_command(operation, release, public, root, ports=DEFAULT_AUTHORITY_PORTS, *, credential=None):
+    verify_native_cli()
+    binding = root / ".imposter-authority.json"
+    config = native_binding(release, public)
     if operation == "init-native":
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(not any(root.iterdir()), "Native authority state already exists")
@@ -239,12 +315,23 @@ def native_command(operation, release, public, root, ports=DEFAULT_AUTHORITY_POR
         # Holochain persists app interfaces. Attaching the same ports on
         # every restart can fail and the authorities only need private admin.
         args = ["--force-admin-ports", ",".join(map(str, ports)), "run", "--all"]
-    password = getpass("Native authority Lair passphrase: ")
+    password = getpass("Native authority Lair passphrase: ") if credential is None else credential
     require(bool(password), "Native authority passphrase is required")
     env = {key: value for key, value in os.environ.items() if not key.startswith("H2HC_LINKER_")}
     os.umask(0o077)
-    subprocess.run(["hc", "sandbox", "--piped", *args], cwd=root, env=env,
-                   input=password + "\n", text=True, check=True)
+    command = ["hc", "sandbox", "--piped", *args]
+    if credential is None:
+        subprocess.run(command, cwd=root, env=env, input=password + "\n", text=True, check=True)
+    else:
+        with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace") as child:
+            child.stdin.write(password + "\n")
+            child.stdin.close()
+            for line in child.stdout:
+                if "lair-keystore connection_url" not in line:
+                    print(line.replace(password, "[redacted]"), end="", flush=True)
+            if code := child.wait():
+                raise subprocess.CalledProcessError(code, command)
     if operation == "init-native":
         require((root / ".hc").is_file(), "Native initialization did not create sandbox state")
         with binding.open("x") as target:

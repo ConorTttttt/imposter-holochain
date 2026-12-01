@@ -174,6 +174,14 @@ def browser_fixture_tls(scratch, firefox, log):
     return cert, key, authority, b64encode(hashlib.sha256(der).digest()).decode()
 
 
+def write_test_tone(path):
+    with wave.open(str(path), "wb") as samples:
+        samples.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        cycle = b"".join(struct.pack("<h", round(10000 * math.sin(2 * math.pi * n / 100)))
+                         for n in range(100))
+        samples.writeframes(cycle * 480)
+
+
 def fixture(args, scratch):
     log = scratch / "fixture.log"
     profiles = [scratch / name for name in ("host", "chromium-guest-a", "chromium-guest-b", "firefox-guest")]
@@ -217,11 +225,7 @@ def fixture(args, scratch):
     }
     if args.suite in ("voice", "voice-four", "combined"):
         tone = scratch / "synthetic.wav"
-        with wave.open(str(tone), "wb") as samples:
-            samples.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
-            cycle = b"".join(struct.pack("<h", round(10000 * math.sin(2 * math.pi * n / 100)))
-                             for n in range(100))
-            samples.writeframes(cycle * 480)
+        write_test_tone(tone)
         config["voiceFixture"] = str(tone)
     with ExitStack() as services:
         voice_env = None
@@ -435,8 +439,22 @@ def operator(args, scratch, report, verified):
         "hwc": str(hwc), "chromiumExtension": str(chrome),
         "firefoxExtension": str(firefox),
     }
+    command = "round" if args.round else "preflight"
+    if args.record_terminal or args.verify_terminal:
+        gate("DISPOSABLE_VM_REQUIRED", os.environ.get("IMPOSTER_DISPOSABLE_UBUNTU") == "1"
+             and subprocess.run(["systemd-detect-virt", "--vm"], stdout=subprocess.DEVNULL).returncode == 0)
+        if args.verify_terminal:
+            gate("PRIVATE_TERMINAL_EVIDENCE_REQUIRED", private(args.verify_terminal)
+                 and not args.verify_terminal.is_symlink())
+            command = "history"
+        terminal = args.record_terminal or args.verify_terminal
+        config["terminalEvidence"] = str(terminal.absolute())
+        if args.force_turn_media:
+            tone = scratch / "terminal-history-tone.wav"
+            write_test_tone(tone)
+            config.update(voiceFixture=str(tone), terminalForceTurn=True)
     with lock_profiles(profiles):
-        launch("round" if args.round else "preflight", config_with_release(config, manifest), scratch, report)
+        launch(command, config_with_release(config, manifest), scratch, report)
 
 
 def run_operator(args):
@@ -469,9 +487,12 @@ def run_operator(args):
                 code = child.get("failure")
                 if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]+", code):
                     outcome["failure"] = code
+                if args.force_turn_media and isinstance(child.get("voice"), dict):
+                    outcome["voice"] = child["voice"]
             except (OSError, TypeError, ValueError, KeyError, AttributeError):
                 failure = "OPERATOR_BROWSER_EVIDENCE_INVALID"
-        expected = "ROUND_VERIFIED" if args.round else "PREFLIGHT_VERIFIED"
+        expected = ("TERMINAL_HISTORY_VERIFIED" if args.verify_terminal else
+                    "ROUND_VERIFIED" if args.round else "PREFLIGHT_VERIFIED")
         if failure or outcome["status"] != expected:
             outcome.setdefault("failure", failure or "OPERATOR_BROWSER_EVIDENCE_MISSING")
             outcome["status"] = "FAILED"
@@ -497,11 +518,19 @@ def main():
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
     live.add_argument("--round", action="store_true")
+    history = live.add_mutually_exclusive_group()
+    history.add_argument("--record-terminal", type=Path, help="Save private evidence from a new three-player round")
+    history.add_argument("--verify-terminal", type=Path, help="Reopen the same native match after a VM reboot")
+    live.add_argument("--force-turn-media", action="store_true", help="Verify decoded media on TURN candidate pairs")
     tool = sub.add_parser("native")
     tool.add_argument("operation", choices=["init-native", "run-native", "wait-native"])
     tool.add_argument("release", type=Path)
     tool.add_argument("state", type=Path)
     args = parser.parse_args()
+    if args.mode == "operator" and ((args.record_terminal and not args.round) or (args.verify_terminal and args.round)):
+        parser.error("Use --record-terminal with --round, or --verify-terminal by itself")
+    if args.mode == "operator" and args.force_turn_media and not (args.record_terminal or args.verify_terminal):
+        parser.error("Use --force-turn-media only for the disposable terminal-history run")
     if args.mode == "native":
         native(args.operation, args.release, args.state)
         return

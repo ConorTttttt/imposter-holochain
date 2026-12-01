@@ -80,12 +80,14 @@ function matchesRoster(snapshot, agents) {
     && agents.every(agent => snapshot.players.some(player => hash(player.key) === agent));
 }
 
-export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect, interruptRelay, fourPlayer = false, voice = null}) {
+export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect,
+  interruptRelay, fourPlayer = false, voice = null, installedStage = null, recordMeasurement,
+  storedMatch = null, storeMatch}) {
   const [, guestA, guestB] = browsers;
   let host = browsers[0], firefox = browsers[3];
   const seatCount = fourPlayer ? 4 : 3;
   const fixtureNames = fourPlayer ? [names[0], names[1], 'Map Chrome B', names[2]] : names;
-  await step('FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
+  await step(installedStage ? 'INSTALLED_GAME_PAGES_READY' : 'FOUR_REAL_INSTALLED_PROFILES_READY', async () => {
     await Promise.all(browsers.map(browser => browser.navigate(page)));
     await Promise.all(browsers.map(browser => until(() => ready(browser), 45000)));
   });
@@ -123,6 +125,51 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     await waitRoster(browser, lobby, roster);
     await until(async () => await text(browser, 'active-code') === code);
     return joinAction;
+  }
+
+  if (storedMatch) {
+    const {lobby, code, commit, result, roster} = storedMatch;
+    await step('POST_REBOOT_TERMINAL_NATIVE_RESULT', async () => {
+      assert.deepEqual(storedMatch.agents, agents);
+      assert.equal(storedMatch.dna, dna);
+      assert.match(lobby, actionCode);
+      assert.match(commit, actionCode);
+      for (const index of [0, 1, 3]) {
+        const browser = browsers[index];
+        await typeCode(browser, code);
+        await uiAction(browser, 'reopen-lobby', 'reopen');
+        await until(async () => {
+          const snapshot = await state(browser, lobby);
+          const view = await exactView(browser, lobby, commit);
+          assert.equal(hash(snapshot.me), agents[index]);
+          assert.equal(snapshot.code, code);
+          assert.equal(snapshot.phase, 'ended');
+          assert.deepEqual(snapshot.result, result);
+          assert.equal(hash(view.lobby_action), lobby);
+          assert.equal(hash(view.role_commit_action), commit);
+          assert.deepEqual(view.seats.map(seat => hash(seat.agent)), roster);
+          return view.phase === 'ended';
+        });
+      }
+    });
+    const fresh = await step('POST_REBOOT_INDEPENDENT_NEW_LOBBY', async () => {
+      const fresh = await uiAction(host, 'new-game', 'new');
+      const snapshot = await waitRoster(host, fresh, [0]);
+      assert.notEqual(fresh, lobby);
+      assert.notEqual(snapshot.code, code);
+      assert.equal(snapshot.result, null);
+      assert.equal(snapshot.roles_dealt, false);
+      return {lobby: fresh, code: snapshot.code};
+    });
+    if (voice) {
+      await step('POST_REBOOT_MIXED_BROWSER_ROSTER', async () => {
+        await join(1, fresh.lobby, fresh.code, [0, 1]);
+        await join(3, fresh.lobby, fresh.code, [0, 1, 3]);
+        await Promise.all([0, 1, 3].map(index => waitRoster(browsers[index], fresh.lobby, [0, 1, 3])));
+      });
+      await voice.lobby('POST_REBOOT_FORCED_TURN', [0, 1, 3]);
+    }
+    return;
   }
 
   async function play(prefix, lobby, memberIndexes, duringPlay, previousMeeting = null) {
@@ -204,7 +251,15 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       const eject = prefix === 'GAME_2';
       const target = eject ? (await state(players[caller], lobby)).my_seat : null;
       await step(prefix + '_EMERGENCY_BUTTON', () => callEmergencyMeeting(players[caller], fixtureNames[caller], until));
-      await checkChat(players, until, prefix + ' meeting');
+      await step(prefix + '_EXACT_NATIVE_MEETING_CHAT', async () => {
+        const activeMeeting = async browser => {
+          const snapshot = await state(browser, lobby);
+          return snapshot.phase === 'meeting' && hash(snapshot.active_meeting.meeting);
+        };
+        const meeting = await until(() => activeMeeting(players[caller]));
+        await Promise.all(players.map(browser => until(async () => await activeMeeting(browser) === meeting)));
+        await checkChat(players, until, prefix + ' meeting', 'Meeting chat');
+      });
       if (previousMeeting) {
         await denied(players[0], 'browser_resolve_meeting', {lobby: raw(lobby), ballot: raw(previousMeeting)},
           /exact current meeting/i);
@@ -236,6 +291,36 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     });
     await voice?.results(prefix, memberIndexes);
     return {commit, root, final};
+  }
+
+  if (installedStage) {
+    const lobby = await step('INSTALLED_HOST_LOBBY_CREATED', () => uiAction(host, 'create-lobby', 'create'));
+    const created = performance.now();
+    const {code} = await waitRoster(host, lobby, [0]);
+    await step('INSTALLED_CHROMIUM_GUEST_READ_EXACT_LOBBY', async () => {
+      const counts = {wasmInstantiation: 0, recordMissing: 0, otherError: 0};
+      try {
+        await until(async () => {
+          const {result, error} = await game(guestA, 'get_browser_game_state', raw(lobby));
+          if (error?.includes('Failed to instantiate WASM module')) counts.wasmInstantiation++;
+          else if (error?.includes('must_get_valid_record: Record not found')) counts.recordMissing++;
+          else if (error) counts.otherError++;
+          return result?.phase === 'lobby' && result.code === code && matchesRoster(result, [agents[0]]);
+        });
+        recordMeasurement('hostCreateToChromiumObservationMs', Math.round(performance.now() - created));
+      } finally {
+        recordMeasurement('chromiumLobbyReadErrors', counts);
+      }
+    });
+    await step('INSTALLED_CHROMIUM_GUEST_JOINED', () => join(1, lobby, code, [0, 1]));
+    if (installedStage === 'lobby') return;
+    await step('INSTALLED_FIREFOX_GUEST_JOINED', () => join(3, lobby, code, [0, 1, 3]));
+    const {commit, final} = await play('INSTALLED_GAME', lobby, [0, 1, 3]);
+    await step('INSTALLED_THREE_PLAYER_TERMINAL_RESULT', async () => {
+      for (const row of final) assert.deepEqual(row, final[0]);
+    });
+    storeMatch?.({dna, lobby, code, commit, agents, result: final[0].result, roster: final[0].roster});
+    return;
   }
 
   if (fourPlayer) {
