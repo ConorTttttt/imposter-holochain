@@ -13,13 +13,17 @@ const dna = decodeHashFromBase64(expectedDna);
 const full = arc => arc?.[0] === 0 && arc?.[1] === 0xffffffff;
 
 async function readings(port) {
-  const admin = await AdminWebsocket.connect({url: new URL('ws://127.0.0.1:' + port), defaultTimeout: 6000});
+  const admin = await AdminWebsocket.connect({
+    url: new URL('ws://127.0.0.1:' + port),
+    wsClientOptions: {origin: 'holochain_websocket'},
+    defaultTimeout: 6000,
+  }).catch(() => { throw Error('ADMIN_WEBSOCKET'); });
   try {
     const [cells, metrics, stats, agents] = await Promise.all([
-      admin.listCellIds(),
-      admin.dumpNetworkMetrics({dna_hash: dna, include_dht_summary: false}),
-      admin.dumpNetworkStats(),
-      admin.agentInfo({dna_hashes: [dna]}),
+      admin.listCellIds().catch(() => { throw Error('CELL_IDS'); }),
+      admin.dumpNetworkMetrics({dna_hash: dna, include_dht_summary: false}).catch(() => { throw Error('NETWORK_METRICS'); }),
+      admin.dumpNetworkStats().catch(() => { throw Error('TRANSPORT_STATS'); }),
+      admin.agentInfo({dna_hashes: [dna]}).catch(() => { throw Error('PEER_STORE'); }),
     ]);
     const exactCell = cells.length === 1 && encodeHashToBase64(cells[0][0]) === expectedDna;
     const local = metrics[expectedDna]?.local_agents ?? [];
@@ -42,7 +46,11 @@ const start = performance.now();
 do {
   const records = await Promise.allSettled([readings(portA), readings(portB)]);
   const snapshot = records.map((entry, i) => {
-    if (entry.status !== 'fulfilled') return {adminRead: false};
+    if (entry.status !== 'fulfilled') {
+      const failure = entry.reason?.message;
+      return {adminRead: false, failure: ['ADMIN_WEBSOCKET', 'CELL_IDS', 'NETWORK_METRICS', 'TRANSPORT_STATS', 'PEER_STORE']
+        .includes(failure) ? failure : 'RESPONSE_SHAPE'};
+    }
     const {peerUrls, discoveredUrls, ...checks} = entry.value;
     const peer = records[1 - i].value;
     return {...checks, adminRead: true, discoveredOtherAuthority:

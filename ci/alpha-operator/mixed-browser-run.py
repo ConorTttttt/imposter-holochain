@@ -174,6 +174,14 @@ def browser_fixture_tls(scratch, firefox, log):
     return cert, key, authority, b64encode(hashlib.sha256(der).digest()).decode()
 
 
+def write_test_tone(path):
+    with wave.open(str(path), "wb") as samples:
+        samples.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        cycle = b"".join(struct.pack("<h", round(10000 * math.sin(2 * math.pi * n / 100)))
+                         for n in range(100))
+        samples.writeframes(cycle * 480)
+
+
 def fixture(args, scratch):
     log = scratch / "fixture.log"
     profiles = [scratch / name for name in ("host", "chromium-guest-a", "chromium-guest-b", "firefox-guest")]
@@ -217,11 +225,7 @@ def fixture(args, scratch):
     }
     if args.suite in ("voice", "voice-four", "combined"):
         tone = scratch / "synthetic.wav"
-        with wave.open(str(tone), "wb") as samples:
-            samples.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
-            cycle = b"".join(struct.pack("<h", round(10000 * math.sin(2 * math.pi * n / 100)))
-                             for n in range(100))
-            samples.writeframes(cycle * 480)
+        write_test_tone(tone)
         config["voiceFixture"] = str(tone)
     with ExitStack() as services:
         voice_env = None

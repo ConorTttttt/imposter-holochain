@@ -27,7 +27,7 @@ on:
         description: Run staged multiplayer on a freshly installed GitHub-hosted Ubuntu server
         type: choice
         default: 'off'
-        options: ['off', 'preflight', 'lobby', 'round']
+        options: ['off', 'preflight', 'lobby', 'round', 'unified', 'four-player', 'kills', 'sabotage', 'map', 'voice', 'voice-four', 'combined', 'matrix']
       stage_reviewed_gateway:
         description: Copy the pinned gateway artifact to its versioned draft release
         type: boolean
@@ -126,6 +126,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && (inputs.installed_multiplayer != 'off' || inputs.disposable_install || inputs.host_key != '' || inputs.network_seed != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: ${{ fromJSON(inputs.installed_multiplayer == 'matrix' && '["unified","four-player","kills","sabotage","map","voice","voice-four","combined"]' || format('["{0}"]', inputs.installed_multiplayer || 'off')) }}
     permissions:
       contents: read
       actions: read
@@ -133,6 +137,7 @@ jobs:
       RELEASE_REVISION: ${{ inputs.revision }}
       OPERATOR_HOST_KEY: ${{ inputs.host_key }}
       OPERATOR_NETWORK_SEED: ${{ inputs.network_seed }}
+      ACCEPTANCE_STAGE: ${{ matrix.stage }}
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -182,6 +187,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/geckodriver-v0.36.0-linux64.tar.gz" -C "$RUNNER_TEMP" geckodriver
           sudo apt-get update
           sudo apt-get install -y libnss3-tools
+          case "$ACCEPTANCE_STAGE" in
+            voice|voice-four|combined) sudo apt-get install -y pulseaudio pulseaudio-utils ;;
+          esac
           unset GH_TOKEN
           bash source/release/browser-alpha/build-extension.sh hwc
           (cd hwc && npx --no-install playwright install --with-deps chromium)
@@ -280,13 +288,12 @@ jobs:
         if: inputs.installed_multiplayer != 'off'
         working-directory: installer-checks
         env:
-          ACCEPTANCE_STAGE: ${{ inputs.installed_multiplayer }}
           FIREFOX_BIN: ${{ steps.acceptance-firefox.outputs.firefox-path }}
         run: bash deploy/test-installed-multiplayer.sh "$ACCEPTANCE_STAGE" "$GITHUB_WORKSPACE/hwc"
       - uses: actions/upload-artifact@v4
         if: always() && inputs.installed_multiplayer != 'off'
         with:
-          name: installed-multiplayer-stage-evidence
+          name: installed-multiplayer-stage-evidence-${{ matrix.stage }}
           path: ${{ runner.temp }}/installed-evidence/
           if-no-files-found: warn
           retention-days: 14

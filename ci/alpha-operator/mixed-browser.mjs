@@ -564,7 +564,7 @@ async function main(config, command) {
       : acceptRepeatableBrowserLobbies;
     const checks = {
       agents, browsers, dna: config.dna, step, until,
-      installedStage: config.installedRunner ? command : null,
+      installedStage: config.installedRunner && !config.acceptanceSuite ? command : null,
       recordMeasurement(name, value) {
         report.measurements ??= {};
         report.measurements[name] = value;
@@ -572,7 +572,11 @@ async function main(config, command) {
       },
       fourPlayer: ['four-player', 'voice-four'].includes(config.acceptanceSuite),
       mapOnly: config.acceptanceSuite === 'map',
-      interruptRelay: fixture ? async observeOutage => {
+      interruptRelay: config.installedRunner ? async observeOutage => {
+        installedRunner(config, 'stop-movement');
+        try { await observeOutage(); }
+        finally { installedRunner(config, 'start-movement'); }
+      } : fixture ? async observeOutage => {
         await stopFixtureRelay();
         await observeOutage();
         await startFixtureRelay(config);
@@ -594,14 +598,20 @@ async function main(config, command) {
         await until(() => session(browser, config.gateway), 90000);
         await browser.navigate('/browser-demo.html');
       },
-      reconnect: !fixture ? null : async (index, label, whileDisconnected) => {
-        await allow(config, 'DELETE', agents[index]);
-        await until(async () => !await session(browsers[index], config.gateway), 40000);
-        await whileDisconnected();
-        await allow(config, 'POST', agents[index]);
+      reconnect: fixture || config.installedRunner ? async (index, label, whileDisconnected) => {
+        const agent = agents[index];
+        const admission = (command, method) => config.installedRunner
+          ? installedRunner(config, command, agent) : allow(config, method, agent);
+        await admission('revoke', 'DELETE');
+        try {
+          await until(async () => !await session(browsers[index], config.gateway), 40000);
+          await whileDisconnected();
+        } finally {
+          await admission('admit', 'POST');
+        }
         await until(() => session(browsers[index], config.gateway), 95000);
-        requireCheck(await installed(browsers[index], config.dna, agents[index]), label + '_INSTALLED_DNA_CHANGED');
-      },
+        requireCheck(await installed(browsers[index], config.dna, agent), label + '_INSTALLED_DNA_CHANGED');
+      } : null,
     };
     if (['voice', 'voice-four'].includes(config.acceptanceSuite)) {
       report.voice = {};

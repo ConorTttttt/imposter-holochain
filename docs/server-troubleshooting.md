@@ -43,9 +43,11 @@ Dispatch the Ubuntu server deployment workflow on the installer branch. Leave th
 ```bash
 gh workflow run server-deployment.yml --ref feature/automated-server-deployment -f installed_multiplayer=lobby
 gh run list --workflow server-deployment.yml --branch feature/automated-server-deployment --event workflow_dispatch
-gh run download RUN_ID --name installed-multiplayer-stage-evidence
+gh run download RUN_ID --pattern 'installed-multiplayer-stage-evidence*'
 ```
 
 Choose `preflight` to stop after the minimal coordinator reads. Choose `lobby` to create the Lobby and verify that the first Chromium guest retrieves the exact action and joins. After that passes, choose `round` on a fresh runner to add Firefox, verify independent HPKE role receipts, and compare the native terminal result. The workflow runs two loopback native admin checks to verify the installed DNA, peer discovery, and full storage and target arcs. It checks Iroh relay handshakes in the installed service journals separately. The artifacts contain stage results, browser timing, resource samples and filtered Chromium worker exceptions.
+
+After `round` passes, choose `kills` to exercise the four-player native kill, report, sabotage and ghost flows. Then choose `matrix` for the eight complete acceptance suites, each on a fresh installed server. Use `voice` for direct media and `voice-four` for forced TURN. The two media suites check decoded audio, increasing RTP counters and the selected ICE candidate types. The hosted TURN suites use a local documentation-range address so the installer’s coturn peer restrictions stay active.
 
 For an operating-system reboot test, provision a separate Ubuntu 24.04 x86-64 VM with a persistent disk and a disposable address. For an initial lab allocation, use 4 vCPUs, 16 GiB RAM and a 64 GiB disk if the VM also builds the release and runs the browsers. These are starting allocations for measurement. Put the installer under a new instance name, use an approved relay with a trusted TLS chain, and keep browser profiles and state on persistent private storage. If using remote setup, bind a test-only SSH key through the environment’s secure credential store. Run the existing [VM reboot capture](../deploy/test-vm-reboot.py) around an actual reboot and record the exact completed native game separately. Reopen the same profiles to verify terminal history, a new game, and fresh TURN audio after reboot. The hosted runner evidence covers the installed services during its job lifetime.

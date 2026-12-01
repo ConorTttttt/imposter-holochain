@@ -7,6 +7,7 @@ test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${RELEASE_REVISION:-}" = 8dc851efeaefe6103b6aa256749bc1aa96b48730
 test $# = 2
 mode=$1
+scenario=${ACCEPTANCE_STAGE:-$mode}
 hwc=$(realpath "$2")
 umask 077
 work="$RUNNER_TEMP/installed-multiplayer"
@@ -16,6 +17,8 @@ name=hosted-test
 unit="imposter-$name"
 mkdir -p "$work" "$evidence"
 runner="$PWD/deploy/installed-multiplayer-probe.py"
+audio=false
+case "$scenario" in voice|voice-four|combined) audio=true ;; esac
 
 resource_snapshot() {
   {
@@ -43,12 +46,29 @@ for file, token in (
                                      '(not origin and value == "https://dev-test-bootstrap2.holochain.org/")),'))
 PY
   bind=$(hostname -I | awk '{print $1}')
+  if [[ $scenario == voice-four || $scenario == combined ]]; then
+    # An isolated documentation address lets the same-runner clients relay
+    # through coturn while keeping the installer's peer restrictions intact.
+    bind=192.0.2.10
+    sudo ip address add "$bind/32" dev lo
+    printf '%s turn-lab.test\n' "$bind" | sudo tee -a /etc/hosts >/dev/null
+  fi
   printf '%s game-lab.test gateway-lab.test\n' "$bind" | sudo tee -a /etc/hosts >/dev/null
   jq --arg bind "$bind" --arg base "$base" --arg revision "$RELEASE_REVISION" '
     . + {name:"hosted-test", directory:$base, bind:$bind, revision:$revision,
          frontend_origin:"https://game-lab.test:27443", gateway_origin:"https://gateway-lab.test:27444",
          bootstrap_url:"https://dev-test-bootstrap2.holochain.org/", relay_url:"https://dev-test-bootstrap2.holochain.org/"}
   ' deploy/config.example.json > "$work/plan.json"
+  if [[ $scenario == voice-four || $scenario == combined ]]; then
+    jq '.turn = {host:"turn-lab.test", port:23478, min_port:49600, max_port:49850, external_ip:null}' \
+      "$work/plan.json" > "$work/turn-plan.json"
+    mv "$work/turn-plan.json" "$work/plan.json"
+  fi
+  if [[ $scenario == voice-four ]]; then
+    sudo install -d "/etc/systemd/system/$unit-relay.service.d"
+    printf '%s\n' '[Service]' 'Environment=IMPOSTER_VOICE_ICE_POLICY=relay' |
+      sudo tee "/etc/systemd/system/$unit-relay.service.d/90-acceptance.conf" >/dev/null
+  fi
 
   for role in native gateway; do
     sudo install -d "/etc/systemd/system/$unit-$role.service.d"
@@ -88,13 +108,22 @@ PY
     gateway:"https://gateway-lab.test:27444", profiles:([$work] | [.[0]+"/host", .[0]+"/guest-a", .[0]+"/guest-b", .[0]+"/firefox"]),
     hwc:$hwc, chromiumExtension:$chrome, hostFile:($work+"/host-proof")
   }' > "$work/browsers.json"
+  if [[ $scenario == combined ]]; then
+    mkdir "$work/replacement"
+    jq --arg profile "$work/replacement" '.profiles += [$profile]' "$work/browsers.json" > "$work/combined.json"
+    mv "$work/combined.json" "$work/browsers.json"
+  fi
   node ci/alpha-operator/mixed-browser.mjs installed-enrol "$work/browsers.json" "$evidence/enrolment.json"
   host=$(cut -d . -f 1 < "$work/host-proof")
   printf 'OPERATOR_HOST_KEY=%s\nOPERATOR_NETWORK_SEED=g1.%s.%s\n' "$host" "$host" "$(openssl rand -hex 16)" >> "$GITHUB_ENV"
   exit
 fi
 
-case "$mode" in preflight|lobby|round) ;; *) exit 2 ;; esac
+case "$mode" in
+  preflight|lobby|round) browser_mode=$mode; suite='' ;;
+  unified|four-player|kills|sabotage|map|voice|voice-four|combined) browser_mode=round; suite=$mode ;;
+  *) exit 2 ;;
+esac
 distribution="$RUNNER_TEMP/distribution"
 bundle="$RUNNER_TEMP/operator-release"
 manifest=$(jq -er .manifest_sha256 "$distribution/release-record.json")
@@ -112,11 +141,36 @@ sudo imposter-server doctor --instance "$name" --json > "$work/doctor.local.json
 jq '{checks: (.checks | map_values(.ok)), multiplayer_acceptance}' "$work/doctor.local.json" > "$evidence/infrastructure.json"
 jq -e 'all(.checks[]; .ok)' "$work/doctor.local.json" >/dev/null
 resource_snapshot after-install
+node --input-type=module - "$GITHUB_WORKSPACE/source/ui" "$base/active/package" "$evidence/installed-wasm.json" <<'JS'
+import {createHash} from 'node:crypto';
+import {readFileSync, writeFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {join} from 'node:path';
+import {gunzipSync} from 'node:zlib';
+const [ui, root, output] = process.argv.slice(2);
+const {decode} = createRequire(join(ui, 'package.json'))('@msgpack/msgpack');
+const dna = readFileSync(join(root, 'backend/game.dna'));
+const happ = decode(gunzipSync(readFileSync(join(root, 'frontend/imposter-browser-poc.happ'))));
+if (!dna.equals(Buffer.from(happ.resources['game.dna']))) throw Error('Installed hApp DNA differs from installed native DNA');
+const resources = decode(gunzipSync(dna)).resources;
+const control = {
+  'game.wasm': '0ef56c0d732275d7c23331fd9e8d85e0c535f4b40b88e529cb55400db4e0b4fa',
+  'game_integrity.wasm': 'e9571f5da8bbb442c66c9e46ed9251896281ec2d35bda240deb33a746b7073cb',
+};
+const modules = Object.entries(control).map(([name, expected]) => {
+  const sha256 = createHash('sha256').update(resources[name]).digest('hex');
+  return {name, sha256, equalsControlWasm: sha256 === expected};
+});
+writeFileSync(output, JSON.stringify({happEmbedsInstalledDna: true, modules}, null, 2) + '\n');
+JS
 cmp "$work/chromium-hwc.zip" "$bundle/chromium-hwc.zip"
 unzip -q "$bundle/firefox-desktop-hwc.zip" -d "$work/firefox-extension"
 jq --arg path "$work/firefox-extension" --arg dna "$(jq -er .game.dna_hash "$bundle/release-manifest.json")" \
   --arg host "$OPERATOR_HOST_KEY" --arg seed "$OPERATOR_NETWORK_SEED" --arg evidence "$evidence" \
-  '. + {firefoxExtension:$path, dna:$dna, host:$host, seed:$seed, hwcEvidence:$evidence}' "$work/browsers.json" > "$work/round.json"
+  --arg suite "$suite" --argjson audio "$audio" --arg tone "$work/tone.wav" \
+  '. + {firefoxExtension:$path, dna:$dna, host:$host, seed:$seed, hwcEvidence:$evidence,
+        acceptanceSuite:$suite, sabotageFixture:($suite == "sabotage")}
+   | if $audio then .voiceFixture = $tone else . end' "$work/browsers.json" > "$work/round.json"
 
 sudo python3 -I "$runner" network "$evidence/network.json" &
 network_probe=$!
@@ -126,16 +180,36 @@ node ci/alpha-operator/installed-native-readiness.mjs "$GITHUB_WORKSPACE/source/
   "$(jq -er .ports.native_b "$work/plan.json")" "$evidence/authorities.json" || readiness_status=$?
 wait "$network_probe" || readiness_status=$?
 test "$readiness_status" = 0
+children=()
+trap 'if (( ${#children[@]} )); then kill "${children[@]}" 2>/dev/null || true; fi' EXIT
+if "$audio"; then
+  PYTHONPATH="$PWD/ci/alpha-operator" python3 - "$work/tone.wav" <<'PY'
+import runpy
+import sys
+runpy.run_path("ci/alpha-operator/mixed-browser-run.py")["write_test_tone"](sys.argv[1])
+PY
+  export PULSE_RUNTIME_PATH="$work/pulse"
+  mkdir "$PULSE_RUNTIME_PATH"
+  pulseaudio --daemonize=no --exit-idle-time=-1 --use-pid-file=no -n \
+    -L "module-native-protocol-unix socket=$PULSE_RUNTIME_PATH/native auth-anonymous=true" \
+    -L "module-null-sink sink_name=imposter_voice_fixture" > "$work/pulse.local.log" 2>&1 &
+  children+=("$!")
+  export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
+  for attempt in {1..20}; do
+    if pactl info >/dev/null 2>&1; then break; fi
+    sleep 0.25
+  done
+  pactl set-default-sink imposter_voice_fixture
+fi
 "$RUNNER_TEMP/geckodriver" --host 127.0.0.1 --port 4444 > "$work/geckodriver.local.log" 2>&1 &
-driver=$!
-trap 'kill "$driver" 2>/dev/null || true' EXIT
+children+=("$!")
 for attempt in {1..30}; do
   if curl -fsS http://127.0.0.1:4444/status | jq -e .value.ready >/dev/null; then break; fi
   sleep 1
 done
 browser_status=0
 /usr/bin/time -f 'elapsed_seconds=%e peak_single_process_rss_kib=%M cpu=%P' -o "$evidence/browser-resources.txt" \
-  node ci/alpha-operator/mixed-browser.mjs "$mode" "$work/round.json" "$evidence/browser-stages.json" || browser_status=$?
+  node ci/alpha-operator/mixed-browser.mjs "$browser_mode" "$work/round.json" "$evidence/browser-stages.json" || browser_status=$?
 for role in native gateway relay; do
   systemctl show "$unit-$role.service" --property=MemoryPeak,CPUUsageNSec > "$evidence/$role-resources.txt"
 done
