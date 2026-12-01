@@ -159,7 +159,19 @@ def install_plan(args):
     args.revision = config["revision"]
     if missing:
         print("Missing package candidates will be resolved against refreshed signed Ubuntu metadata before installation.")
-    print(json.dumps({"plan": config, "existing_managed": marker.is_file(), "missing_ubuntu_packages": missing},
+    plan = {"plan": config, "existing_managed": marker.is_file(), "missing_ubuntu_packages": missing}
+    if args.dry_run:
+        plan["resources"] = {
+            "release_input": "verified_archive" if args.archive or args.release_url else "source_build",
+            "logical_cpus": len(os.sched_getaffinity(0)),
+            "physical_memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
+            "free_disk_bytes": {
+                "instance": host.free_disk_bytes(base),
+                "nix_store": host.free_disk_bytes(Path("/nix/store")),
+                "temporary_files": host.free_disk_bytes(Path(tempfile.gettempdir())),
+            },
+        }
+    print(json.dumps(plan,
                      indent=2, sort_keys=True), flush=True)
     if not args.dry_run:
         if args.config:

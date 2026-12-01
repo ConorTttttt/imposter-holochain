@@ -81,13 +81,18 @@ def checked_parent(base):
                   f"Installation path requires a root-owned directory with safe permissions at {path}")
 
 
+def free_disk_bytes(path):
+    existing = next(item for item in (path, *path.parents) if item.exists())
+    return shutil.disk_usage(existing).free
+
+
 def check_host(config, *, install_dependencies, restored_config=None):
     platform_check()
     check(Path("/run/systemd/system").is_dir(), "Boot Ubuntu with systemd as PID 1 before installing services")
     base = Path(config["directory"])
     checked_parent(base)
-    existing = next((item for item in (base, *base.parents) if item.exists()), Path("/"))
-    check(shutil.disk_usage(existing).free >= 4 * 1024**3, "Reserve at least 4 GiB for the pinned native build and state")
+    check(free_disk_bytes(base) >= 4 * 1024**3,
+          "Reserve at least 4 GiB free on the instance filesystem for staged releases and native state")
     packages = (*DEPENDENCIES, *(("coturn",) if config["turn"] else ()))
     def installed(package):
         probe = subprocess.run(["dpkg-query", "-W", "-f=${Status}", package], capture_output=True, text=True)

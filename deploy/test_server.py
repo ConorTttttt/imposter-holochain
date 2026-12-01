@@ -6,6 +6,7 @@ import hashlib
 from io import StringIO
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -25,6 +26,13 @@ HERE = Path(__file__).resolve().parent
 class ConfigurationTests(unittest.TestCase):
     def setUp(self):
         self.config = settings.read_json(HERE / "config.example.json")
+
+    def test_resource_preflight_handles_an_uncreated_installation_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with patch("host.shutil.disk_usage", wraps=shutil.disk_usage) as usage:
+                self.assertGreater(host.free_disk_bytes(path / "new" / "instance"), 0)
+                usage.assert_called_once_with(path)
 
     def test_reject_duplicate_urls_ports_malformed_bool_and_unreviewed_revision(self):
         for change in (

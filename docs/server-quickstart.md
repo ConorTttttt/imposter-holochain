@@ -63,6 +63,8 @@ Use a dedicated Ubuntu 24.04 x86-64 server or a disposable Ubuntu candidate with
 
 The 4 GiB installer check applies to the instance filesystem. An already built release still needs space for its archives, persistent state and the pinned native runtime in `/nix/store`. Building on the server also needs space for the source checkouts, dependency downloads and compilation output. Check free space on the instance, Nix store and temporary filesystems if they are mounted separately. The installer floor is independent of the space needed by browser profiles on the acceptance runner.
 
+The dry run reports the selected release input, logical CPUs, physical memory and free bytes on each of those filesystems. In the hosted Ubuntu acceptance sample, four logical CPUs and about 15.3 GiB RAM supported the source build and cached-release activation. The release build took about 106 seconds with 1.29 GiB peak process RSS. Cached-release activation took 26 seconds with 0.59 GiB peak process RSS. These figures describe the measured hosted runner, including its existing dependency cache. [Resource evidence](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46600593186/artifacts/15464345639)
+
 You need two browser HTTPS origins and operator-approved native bootstrap and relay URLs. The installer uses its own Caddy service for the instance. Choose unoccupied HTTPS addresses and ports, and point DNS at those addresses. Its gateway, native admin and relay backend listeners use IPv4 loopback.
 
 | Deployment | Example frontend and gateway | Configuration |
