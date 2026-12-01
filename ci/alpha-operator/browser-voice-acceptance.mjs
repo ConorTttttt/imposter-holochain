@@ -40,7 +40,7 @@ async function allAudio(browsers, until) {
 
 function elapsed(start) { return Math.round(performance.now() - start); }
 
-export function browserVoiceAcceptance({browsers, step, until, interruptRelay, restart, reconnect, report}) {
+export function browserVoiceAcceptance({browsers, step, until, interruptRelay, restart, reconnect, report, forceRelay = false}) {
   const chromium = 0, firefox = 3;
 
   async function measure(players) {
@@ -87,7 +87,7 @@ export function browserVoiceAcceptance({browsers, step, until, interruptRelay, r
         await Promise.all(players.map(async browser => assert.equal((await stats(browser)).mic, false)));
         await Promise.all(players.map(browser => enabled(browser, until)));
         report[prefix] = await measure(players);
-        if (prefix === 'FOUR_PLAYER') {
+        if (prefix === 'FOUR_PLAYER' || forceRelay) {
           assert(report[prefix].browsers.every(browser => browser.candidateTypes.every(([local, remote]) =>
             local === 'relay' && remote === 'relay')));
         } else {

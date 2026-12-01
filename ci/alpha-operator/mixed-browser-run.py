@@ -449,6 +449,10 @@ def operator(args, scratch, report, verified):
             command = "history"
         terminal = args.record_terminal or args.verify_terminal
         config["terminalEvidence"] = str(terminal.absolute())
+        if args.force_turn_media:
+            tone = scratch / "terminal-history-tone.wav"
+            write_test_tone(tone)
+            config.update(voiceFixture=str(tone), terminalForceTurn=True)
     with lock_profiles(profiles):
         launch(command, config_with_release(config, manifest), scratch, report)
 
@@ -483,6 +487,8 @@ def run_operator(args):
                 code = child.get("failure")
                 if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]+", code):
                     outcome["failure"] = code
+                if args.force_turn_media and isinstance(child.get("voice"), dict):
+                    outcome["voice"] = child["voice"]
             except (OSError, TypeError, ValueError, KeyError, AttributeError):
                 failure = "OPERATOR_BROWSER_EVIDENCE_INVALID"
         expected = ("TERMINAL_HISTORY_VERIFIED" if args.verify_terminal else
@@ -515,6 +521,7 @@ def main():
     history = live.add_mutually_exclusive_group()
     history.add_argument("--record-terminal", type=Path, help="Save private evidence from a new three-player round")
     history.add_argument("--verify-terminal", type=Path, help="Reopen the same native match after a VM reboot")
+    live.add_argument("--force-turn-media", action="store_true", help="Verify decoded media on TURN candidate pairs")
     tool = sub.add_parser("native")
     tool.add_argument("operation", choices=["init-native", "run-native", "wait-native"])
     tool.add_argument("release", type=Path)
@@ -522,6 +529,8 @@ def main():
     args = parser.parse_args()
     if args.mode == "operator" and ((args.record_terminal and not args.round) or (args.verify_terminal and args.round)):
         parser.error("Use --record-terminal with --round, or --verify-terminal by itself")
+    if args.mode == "operator" and args.force_turn_media and not (args.record_terminal or args.verify_terminal):
+        parser.error("Use --force-turn-media only for the disposable terminal-history run")
     if args.mode == "native":
         native(args.operation, args.release, args.state)
         return

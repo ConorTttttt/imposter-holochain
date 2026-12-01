@@ -54,12 +54,12 @@ For an operating-system reboot test, provision a separate Ubuntu 24.04 x86-64 VM
 
 On a QEMU/KVM host, use a verified Ubuntu Noble cloud image as the read-only backing image. Create a new writable overlay with `qemu-img create -f qcow2 -F qcow2 -b /absolute/noble-server-cloudimg-amd64.img candidate.qcow2 64G`. Use `cloud-localds` to prepare a seed with a test-only SSH public key, then boot `candidate.qcow2` with that seed. Bind SSH forwarding to the hypervisor’s loopback address if you need it, and supply the test private key through the execution environment’s secure credential binding. Keep the overlay and browser profiles on private persistent storage for the two boots.
 
-Install under a new instance name using the [quickstart](server-quickstart.md) and an approved bootstrap and relay with a trusted TLS chain. Enable the reviewed coturn configuration in the candidate plan before installation. Prepare the [mixed-browser operator configuration](browser-unified-release.md) for four persistent profiles, then run the harness inside the VM. The terminal evidence file stays private and contains the exact Lobby action, RoleCommit, native result and participant identities.
+Install under a new instance name using the [quickstart](server-quickstart.md) and an approved bootstrap and relay with a trusted TLS chain. Enable the reviewed coturn configuration in the candidate plan before installation. On this disposable VM, set `Environment=IMPOSTER_VOICE_ICE_POLICY=relay` in the movement relay unit’s systemd drop-in and restart the service. Prepare the [mixed-browser operator configuration](browser-unified-release.md) for four persistent profiles, then run the harness inside the VM. The browser-runner account needs read access to the live gateway registration database. The terminal evidence file stays private and contains the exact Lobby action, RoleCommit, native result and participant identities.
 
 ```bash
 export IMPOSTER_DISPOSABLE_UBUNTU=1
 python3 ci/alpha-operator/mixed-browser-run.py operator --config operator.json \
-  --round --record-terminal ./private-match.json --report ./before-browser.json
+  --round --record-terminal ./private-match.json --force-turn-media --report ./before-browser.json
 sudo --preserve-env=IMPOSTER_DISPOSABLE_UBUNTU python3 deploy/test-vm-reboot.py before candidate ./private-vm.json
 sudo systemctl reboot
 ```
@@ -70,7 +70,7 @@ After the VM returns, start the local browser drivers again and use the same con
 export IMPOSTER_DISPOSABLE_UBUNTU=1
 sudo --preserve-env=IMPOSTER_DISPOSABLE_UBUNTU python3 deploy/test-vm-reboot.py after candidate ./private-vm.json
 python3 ci/alpha-operator/mixed-browser-run.py operator --config operator.json \
-  --verify-terminal ./private-match.json --report ./after-browser.json
+  --verify-terminal ./private-match.json --force-turn-media --report ./after-browser.json
 ```
 
-The browser verification reopens the original Lobby in each participating profile, checks the exact saved native result, and creates a new host Lobby. Confirm a fresh authenticated TURN allocation and capture decoded audio and increasing RTP counters on relay candidates after reboot. Keep only anonymous results in the workflow artifacts.
+The reboot capture checks a fresh authenticated TURN allocation with `doctor`. The browser verification reopens the original Lobby in each participating profile and checks the exact saved native result. The profiles then join the new Lobby and verify decoded test audio, increasing RTP counters, and relay candidate pairs. Keep only anonymous results in the workflow artifacts.

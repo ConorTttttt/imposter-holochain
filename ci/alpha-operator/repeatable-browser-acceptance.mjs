@@ -152,14 +152,23 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
         });
       }
     });
-    await step('POST_REBOOT_INDEPENDENT_NEW_LOBBY', async () => {
+    const fresh = await step('POST_REBOOT_INDEPENDENT_NEW_LOBBY', async () => {
       const fresh = await uiAction(host, 'new-game', 'new');
       const snapshot = await waitRoster(host, fresh, [0]);
       assert.notEqual(fresh, lobby);
       assert.notEqual(snapshot.code, code);
       assert.equal(snapshot.result, null);
       assert.equal(snapshot.roles_dealt, false);
+      return {lobby: fresh, code: snapshot.code};
     });
+    if (voice) {
+      await step('POST_REBOOT_MIXED_BROWSER_ROSTER', async () => {
+        await join(1, fresh.lobby, fresh.code, [0, 1]);
+        await join(3, fresh.lobby, fresh.code, [0, 1, 3]);
+        await Promise.all([0, 1, 3].map(index => waitRoster(browsers[index], fresh.lobby, [0, 1, 3])));
+      });
+      await voice.lobby('POST_REBOOT_FORCED_TURN', [0, 1, 3]);
+    }
     return;
   }
 

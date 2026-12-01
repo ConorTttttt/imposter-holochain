@@ -627,9 +627,9 @@ async function main(config, command) {
         requireCheck(await installed(browsers[index], config.dna, agent), label + '_INSTALLED_DNA_CHANGED');
       } : null,
     };
-    if (['voice', 'voice-four'].includes(config.acceptanceSuite)) {
+    if (['voice', 'voice-four'].includes(config.acceptanceSuite) || config.terminalForceTurn) {
       report.voice = {};
-      checks.voice = browserVoiceAcceptance({...checks, report: report.voice});
+      checks.voice = browserVoiceAcceptance({...checks, report: report.voice, forceRelay: config.terminalForceTurn});
     }
     await accept(checks);
   }
