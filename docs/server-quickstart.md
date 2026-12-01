@@ -67,6 +67,8 @@ The dry run reports the selected release input, logical CPUs, physical memory an
 
 The five-profile combined gameplay and voice run measured 7.29 GiB peak aggregate browser-harness RSS, which includes shared pages in each process’s RSS. The native service cgroup peaked at about 536 MiB in the same run. For a test VM that builds the release and runs all five profiles, start with 4 vCPUs, 16 GiB RAM and a 64 GiB disk. An already built release avoids the source build’s working set. [Five-profile evidence](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46604082032/artifacts/15466055923) · [Disposable VM procedure](server-troubleshooting.md#recreate-the-disposable-acceptance-environment)
 
+The reboot acceptance used a KVM guest with 4 vCPUs, 10 GiB allocated RAM, a 58 GiB virtual disk and no swap. It installed an already built release and ran four browser profiles, three of which participated in the game and TURN calls. Cached activation took 49 seconds. Disk usage increased by about 3.51 GiB from before bootstrap to after activation, and the browser-harness process tree peaked at about 5.29 GiB aggregate RSS after reboot. This is a tested configuration and an observed disk delta. [KVM measurements](https://github.com/ConorTttttt/imposter-holochain/actions/runs/46607044352/artifacts/15466677888)
+
 You need two browser HTTPS origins and operator-approved native bootstrap and relay URLs. The installer uses its own Caddy service for the instance. Choose unoccupied HTTPS addresses and ports, and point DNS at those addresses. Its gateway, native admin and relay backend listeners use IPv4 loopback.
 
 | Deployment | Example frontend and gateway | Configuration |
