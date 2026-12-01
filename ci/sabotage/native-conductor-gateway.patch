@@ -1,0 +1,3460 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index ae758a8..9cd1bd1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1844,6 +1844,7 @@ dependencies = [
+  "clap",
+  "ed25519-dalek 2.2.0",
+  "futures",
++ "h2hc-protocol",
+  "hc_serde_json",
+  "hex",
+  "holo_hash",
+@@ -1870,6 +1871,7 @@ dependencies = [
+  "tempfile",
+  "thiserror 2.0.20",
+  "tokio",
++ "tokio-tungstenite 0.27.0",
+  "tower",
+  "tower-http",
+  "tracing",
+@@ -1878,6 +1880,19 @@ dependencies = [
+  "url",
+ ]
+ 
++[[package]]
++name = "h2hc-protocol"
++version = "0.1.0"
++dependencies = [
++ "ed25519-dalek 2.2.0",
++ "holochain_types",
++ "kitsune2_api",
++ "rmp-serde",
++ "serde",
++ "serde_bytes",
++ "thiserror 2.0.20",
++]
++
+ [[package]]
+ name = "hashbrown"
+ version = "0.12.3"
+diff --git a/Cargo.toml b/Cargo.toml
+index 837e80c..2382d87 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -22,6 +22,7 @@ ed25519-dalek = "2"
+ futures = "0.3"
+ hex = "0.4"
+ holo_hash = { version = "0.7.0", features = ["hashing", "encoding", "kitsune2"] }
++h2hc-protocol = { path = "native-protocol" }
+ holochain_client = "0.9.0"
+ holochain_conductor_api = "0.7.0"
+ holochain_serialized_bytes = "=0.0.57"
+@@ -56,6 +57,7 @@ http-body-util = "0.1"
+ mockall = "0.13"
+ reqwest = { version = "0.12", default-features = false }
+ tempfile = "3"
++tokio-tungstenite = "0.27"
+ tower = "0.5"
+ 
+ [features]
+diff --git a/native-protocol/Cargo.toml b/native-protocol/Cargo.toml
+new file mode 100644
+index 0000000..bda8c2a
+--- /dev/null
++++ b/native-protocol/Cargo.toml
+@@ -0,0 +1,14 @@
++[package]
++name = "h2hc-protocol"
++version = "0.1.0"
++edition = "2021"
++publish = false
++
++[dependencies]
++ed25519-dalek = "2"
++holochain_types = "=0.7.0"
++kitsune2_api = "=0.5.0"
++rmp-serde = "1"
++serde = { version = "1", features = ["derive"] }
++serde_bytes = "0.11"
++thiserror = "2"
+diff --git a/native-protocol/src/codec.rs b/native-protocol/src/codec.rs
+new file mode 100644
+index 0000000..552bbef
+--- /dev/null
++++ b/native-protocol/src/codec.rs
+@@ -0,0 +1,118 @@
++//! Frame encoding: MessagePack with named fields, as Holochain uses.
++
++use crate::{Frame, ProtocolError};
++
++/// Frames larger than this are refused before decoding.
++pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
++
++pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
++    let bytes = rmp_serde::to_vec_named(frame)
++        .map_err(|e| ProtocolError::malformed(format!("encode frame: {e}")))?;
++    if bytes.len() > MAX_FRAME_BYTES {
++        return Err(ProtocolError::malformed(format!(
++            "frame is {} bytes, limit is {MAX_FRAME_BYTES}",
++            bytes.len()
++        )));
++    }
++    Ok(bytes)
++}
++
++pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
++    if bytes.len() > MAX_FRAME_BYTES {
++        return Err(ProtocolError::malformed(format!(
++            "frame is {} bytes, limit is {MAX_FRAME_BYTES}",
++            bytes.len()
++        )));
++    }
++    rmp_serde::from_slice(bytes).map_err(|e| ProtocolError::malformed(format!("decode frame: {e}")))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{decode, encode, MAX_FRAME_BYTES};
++    use crate::*;
++    use holochain_types::prelude::{
++        ActionHash, AgentPubKey, DnaHash, WireOps, WireRecordOps,
++    };
++
++    fn roundtrip(frame: Frame) -> Frame {
++        decode(&encode(&frame).unwrap()).unwrap()
++    }
++
++    #[test]
++    fn get_request_roundtrips() {
++        let frame = Frame::Request {
++            id: 9,
++            body: Request::Get {
++                dna_hash: DnaHash::from_raw_32(vec![1; 32]),
++                hash: ActionHash::from_raw_32(vec![2; 32]).into(),
++                options: QueryOptions {
++                    remote_agent_count: 3,
++                    timeout_ms: Some(500),
++                    as_race: true,
++                },
++            },
++        };
++        let Frame::Request {
++            id: 9,
++            body: Request::Get { options, .. },
++        } = roundtrip(frame)
++        else {
++            panic!("wrong frame");
++        };
++        assert_eq!(options.remote_agent_count, 3);
++    }
++
++    #[test]
++    fn sourced_wire_ops_keep_their_source() {
++        let responder = AgentPubKey::from_raw_32(vec![4; 32]);
++        let frame = Frame::Response {
++            id: 1,
++            body: Ok(Response::Get(vec![
++                Sourced {
++                    source: DataSource::Authority {
++                        responder: responder.clone(),
++                    },
++                    data: WireOps::Record(WireRecordOps::default()),
++                },
++                Sourced {
++                    source: DataSource::LinkerBuffer,
++                    data: WireOps::Record(WireRecordOps::default()),
++                },
++            ])),
++        };
++        let Frame::Response {
++            body: Ok(Response::Get(got)),
++            ..
++        } = roundtrip(frame)
++        else {
++            panic!("wrong frame");
++        };
++        assert_eq!(got[0].source.responder(), Some(&responder));
++        assert_eq!(got[1].source, DataSource::LinkerBuffer);
++    }
++
++    #[test]
++    fn errors_roundtrip() {
++        let frame = Frame::Response {
++            id: 2,
++            body: Err(ProtocolError::new(
++                ErrorKind::InsufficientResponses {
++                    received: 1,
++                    required: 2,
++                },
++                "short",
++            )),
++        };
++        let Frame::Response { body: Err(e), .. } = roundtrip(frame) else {
++            panic!("wrong frame");
++        };
++        assert!(e.is_retryable());
++    }
++
++    #[test]
++    fn oversize_frames_are_refused_before_decoding() {
++        let bytes = vec![0u8; MAX_FRAME_BYTES + 1];
++        assert_eq!(decode(&bytes).unwrap_err().kind, ErrorKind::Malformed);
++    }
++}
+diff --git a/native-protocol/src/error.rs b/native-protocol/src/error.rs
+new file mode 100644
+index 0000000..a8ce9a4
+--- /dev/null
++++ b/native-protocol/src/error.rs
+@@ -0,0 +1,73 @@
++use crate::LinkerId;
++use serde::{Deserialize, Serialize};
++
++/// An error carried on the wire.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, thiserror::Error)]
++#[error("{kind:?}: {message}")]
++pub struct ProtocolError {
++    pub kind: ErrorKind,
++    pub message: String,
++}
++
++impl ProtocolError {
++    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
++        Self {
++            kind,
++            message: message.into(),
++        }
++    }
++
++    pub fn unsupported(what: impl Into<String>) -> Self {
++        Self::new(ErrorKind::Unsupported, what)
++    }
++
++    pub fn malformed(what: impl Into<String>) -> Self {
++        Self::new(ErrorKind::Malformed, what)
++    }
++
++    /// Whether sending the same request again later might succeed.
++    pub fn is_retryable(&self) -> bool {
++        matches!(
++            self.kind,
++            ErrorKind::NoPeers { .. }
++                | ErrorKind::Timeout
++                | ErrorKind::InsufficientResponses { .. }
++                | ErrorKind::Retryable { .. }
++                | ErrorKind::QuotaExceeded
++                | ErrorKind::Offline
++                | ErrorKind::ConnectionClosed
++                | ErrorKind::Internal
++        )
++    }
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++pub enum ErrorKind {
++    /// No common protocol version.
++    VersionMismatch,
++    Unauthorized,
++    /// The frame or request cannot be decoded or is inconsistent.
++    Malformed,
++    /// A signature inside the request does not verify.
++    BadSignature,
++    /// The receiver deliberately does not support this operation.
++    Unsupported,
++    /// The agent has not joined this DNA on this connection.
++    NotJoined,
++    NoPeers { loc: u32 },
++    Timeout,
++    InsufficientResponses { received: u32, required: u32 },
++    /// Publish admission refused; the same ops will be refused again.
++    Rejected,
++    /// Temporary refusal.
++    Retryable { retry_after_ms: Option<u64> },
++    QuotaExceeded,
++    /// The ops are now held by another linker, which has committed them.
++    HandedOff { receiver: LinkerId },
++    /// The remote peer answered with an error.
++    Remote,
++    /// The phone is not connected, so a call into it cannot be delivered.
++    Offline,
++    ConnectionClosed,
++    Internal,
++}
+diff --git a/native-protocol/src/lib.rs b/native-protocol/src/lib.rs
+new file mode 100644
+index 0000000..5f92dc0
+--- /dev/null
++++ b/native-protocol/src/lib.rs
+@@ -0,0 +1,342 @@
++//! Conductor-facing protocol between a zero-arc phone conductor and an H2HC
++//! linker, version 1.
++//!
++//! The linker's REST API was built for browser clients and flattens what
++//! `HcP2p` returns. This protocol carries Holochain's own wire types
++//! unchanged, labels where every answer came from, and gives validation
++//! receipts a durable, acknowledged delivery path.
++//!
++//! One connection carries [`Frame`]s in both directions:
++//!
++//! | Direction | Frames |
++//! |---|---|
++//! | phone to linker | `Hello`, `Request`, `Reply`, `Ack` |
++//! | linker to phone | `Welcome`, `Response`, `Call`, `Notify`, `Deliver` |
++//!
++//! Request ids are scoped to the side that allocated them: `Request`/`Response`
++//! ids belong to the phone, `Call`/`Reply` ids belong to the linker.
++
++pub mod codec;
++mod error;
++mod receipt;
++
++pub use error::*;
++pub use receipt::*;
++
++use holochain_types::prelude::*;
++use serde::{Deserialize, Serialize};
++
++/// The protocol version this crate implements.
++pub const PROTOCOL_VERSION: u32 = 1;
++
++/// Longest agent-info lifetime a phone will sign.
++///
++/// Kitsune2 0.5 signs agent infos for 20 minutes. A linker asking for longer
++/// would hold a credential that keeps the phone routable after it stops
++/// re-signing, so the phone refuses. One minute of slack covers clock skew.
++pub const MAX_AGENT_INFO_LIFETIME_MS: u64 = 21 * 60 * 1000;
++
++/// Every message on a connection.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub enum Frame {
++    /// Phone to linker. Must be the first frame on a connection.
++    Hello(Hello),
++    /// Linker to phone. Reply to `Hello`.
++    Welcome(Welcome),
++    /// Phone to linker.
++    Request { id: u64, body: Request },
++    /// Linker to phone. Answers the `Request` with the same id.
++    Response {
++        id: u64,
++        body: Result<Response, ProtocolError>,
++    },
++    /// Linker to phone. Needs a `Reply` with the same id.
++    Call { id: u64, body: Call },
++    /// Phone to linker. Answers the `Call` with the same id.
++    Reply {
++        id: u64,
++        body: Result<Reply, ProtocolError>,
++    },
++    /// Linker to phone. Fire and forget; a hint, never the only copy of data.
++    Notify(Notification),
++    /// Linker to phone. Durable: the linker redelivers until it sees `Ack`.
++    Deliver { seq: u64, item: InboxItem },
++    /// Phone to linker. The `Deliver` with this `seq` is durably handled.
++    Ack { seq: u64 },
++}
++
++/// Opens a connection.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct Hello {
++    /// Protocol versions the phone can speak.
++    pub versions: Vec<u32>,
++    /// Credential from the linker's existing session auth flow.
++    pub session_token: Option<String>,
++}
++
++/// Accepts a connection.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct Welcome {
++    /// The version both sides will use.
++    pub version: u32,
++    /// The key the linker signs acceptance receipts with.
++    pub linker: LinkerId,
++}
++
++/// Network controls copied from `NetworkRequestOptions`.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++pub struct QueryOptions {
++    /// Number of authorities to ask in parallel.
++    pub remote_agent_count: u8,
++    /// Overall timeout; `None` lets the linker use its default.
++    pub timeout_ms: Option<u64>,
++    /// Return the first response instead of every response.
++    pub as_race: bool,
++}
++
++/// Remote controls copied from `holochain_p2p::event::GetActivityOptions`.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++pub struct ActivityOptions {
++    pub include_valid_activity: bool,
++    pub include_rejected_activity: bool,
++    pub include_warrants: bool,
++    pub include_full_records: bool,
++}
++
++/// Phone to linker requests, one per forwarded `HcP2p` method.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub enum Request {
++    /// Represent this agent in the DNA's space. The linker joins Kitsune2 as
++    /// a zero-arc proxy agent and asks the phone to sign its agent info.
++    Join {
++        dna_hash: DnaHash,
++        agent: AgentPubKey,
++    },
++    /// Stop representing this agent.
++    Leave {
++        dna_hash: DnaHash,
++        agent: AgentPubKey,
++    },
++    /// Take custody of ops and publish them. Answered with
++    /// [`Response::PublishAccepted`] only after the ops are durably stored.
++    Publish(PublishRequest),
++    Get {
++        dna_hash: DnaHash,
++        hash: AnyDhtHash,
++        options: QueryOptions,
++    },
++    GetLinks {
++        dna_hash: DnaHash,
++        key: WireLinkKey,
++        options: QueryOptions,
++    },
++    CountLinks {
++        dna_hash: DnaHash,
++        query: WireLinkQuery,
++        options: QueryOptions,
++    },
++    GetAgentActivity {
++        dna_hash: DnaHash,
++        agent: AgentPubKey,
++        filter: ChainQueryFilter,
++        activity: ActivityOptions,
++        options: QueryOptions,
++    },
++    /// Fan out to several authorities and return each answer separately,
++    /// labelled with its responder. Never merged or raced.
++    GetAgentActivityMulti {
++        dna_hash: DnaHash,
++        agent: AgentPubKey,
++        filter: ChainQueryFilter,
++        activity: ActivityOptions,
++        target_peer_count: u8,
++        required_responses: u8,
++        timeout_ms: Option<u64>,
++    },
++    /// Validation depends on this answer, so the linker must only return
++    /// authority responses, never its publish buffer.
++    MustGetAgentActivity {
++        dna_hash: DnaHash,
++        author: AgentPubKey,
++        filter: ChainFilter,
++        options: QueryOptions,
++    },
++    /// Forward a signed zome call to a remote agent and return its answer.
++    CallRemote {
++        dna_hash: DnaHash,
++        to_agent: AgentPubKey,
++        zome_call_params_serialized: ExternIO,
++        signature: Signature,
++    },
++    SendRemoteSignal {
++        dna_hash: DnaHash,
++        signals: Vec<SignedRemoteSignal>,
++    },
++    SendRemoteSignalDirect {
++        dna_hash: DnaHash,
++        to_agents: Vec<AgentPubKey>,
++        signal: Vec<u8>,
++        from_agent: AgentPubKey,
++        signature: Signature,
++    },
++    /// Stop relaying traffic between the phone and this target.
++    Block(BlockRequest),
++}
++
++/// Ops for one basis, as `HcP2p::publish` groups them.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct PublishRequest {
++    pub dna_hash: DnaHash,
++    pub author: AgentPubKey,
++    pub basis: OpBasis,
++    pub ops: Vec<DhtOp>,
++}
++
++/// One entry of `HcP2p::send_remote_signal`.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct SignedRemoteSignal {
++    pub to_agent: AgentPubKey,
++    pub zome_call_params_serialized: ExternIO,
++    pub signature: Signature,
++}
++
++/// A serializable form of `holochain_zome_types::block::Block`.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct BlockRequest {
++    pub target: BlockTargetId,
++    pub reason: BlockTargetReason,
++    pub start: Timestamp,
++    pub end: Timestamp,
++}
++
++/// Linker to phone answers.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub enum Response {
++    /// The request succeeded and has no payload.
++    Done,
++    PublishAccepted(AcceptanceReceipt),
++    Get(Vec<Sourced<WireOps>>),
++    GetLinks(Vec<Sourced<WireLinkOps>>),
++    CountLinks(Vec<Sourced<CountLinksResponse>>),
++    /// Answers both `GetAgentActivity` and `GetAgentActivityMulti`.
++    AgentActivity(Vec<Sourced<AgentActivityResponse>>),
++    MustGetAgentActivity(Vec<Sourced<MustGetAgentActivityResponse>>),
++    CallRemote(SerializedBytes),
++}
++
++/// Data plus where it came from.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
++pub struct Sourced<T> {
++    pub source: DataSource,
++    pub data: T,
++}
++
++/// Where an answer came from. A signed action proves authorship only; this
++/// says whose validation judgment, if any, the data carries.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++pub enum DataSource {
++    /// Returned by this DHT authority. Judgments inside the data are its own.
++    Authority { responder: AgentPubKey },
++    /// Served from the linker's publish buffer. No authority has judged it.
++    LinkerBuffer,
++    /// The linker's cached copy of an earlier authority answer.
++    LinkerCache {
++        responder: AgentPubKey,
++        fetched_at: Timestamp,
++    },
++}
++
++impl DataSource {
++    /// The authority whose judgment the data carries, if any.
++    pub fn responder(&self) -> Option<&AgentPubKey> {
++        match self {
++            DataSource::Authority { responder } | DataSource::LinkerCache { responder, .. } => {
++                Some(responder)
++            }
++            DataSource::LinkerBuffer => None,
++        }
++    }
++}
++
++/// Linker to phone requests.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub enum Call {
++    /// A remote agent is calling a zome function on one of the phone's agents.
++    /// The phone verifies the signature and capability as for any zome call.
++    CallRemote {
++        dna_hash: DnaHash,
++        to_agent: AgentPubKey,
++        zome_call_params_serialized: ExternIO,
++        signature: Signature,
++    },
++    /// Kitsune2 needs this agent info signed. The phone checks the fields and
++    /// signs `serde_json::to_string(&agent_info)`, the bytes Kitsune2 signs.
++    SignAgentInfo { agent_info: kitsune2_api::AgentInfo },
++    /// An opt-in, single-use challenge for one native cell registration.
++    NativeAdmission(NativeAdmissionChallenge),
++}
++
++/// Phone to linker answers.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub enum Reply {
++    CallRemote(SerializedBytes),
++    AgentInfoSignature(Signature),
++    NativeAdmissionSignature(Signature),
++}
++
++/// Domain-separated proof of possession scoped to one linker and cell.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct NativeAdmissionChallenge {
++    pub linker: LinkerId,
++    pub dna: DnaHash,
++    pub agent: AgentPubKey,
++    pub nonce: [u8; 32],
++    pub expires_at_ms: i64,
++}
++
++/// Maximum lifetime of a native admission challenge in milliseconds.
++pub const NATIVE_ADMISSION_LIFETIME_MS: i64 = 10_000;
++
++impl NativeAdmissionChallenge {
++    pub fn signing_bytes(&self) -> Vec<u8> {
++        let mut bytes = b"imposter/h2hc/native-registration/v1\0".to_vec();
++        bytes.extend_from_slice(&self.linker.0);
++        bytes.extend_from_slice(self.dna.get_raw_39());
++        bytes.extend_from_slice(self.agent.get_raw_39());
++        bytes.extend_from_slice(&self.nonce);
++        bytes.extend_from_slice(&self.expires_at_ms.to_be_bytes());
++        bytes
++    }
++}
++
++/// Linker to phone hints. A missed notification loses nothing durable.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub enum Notification {
++    /// Delivered to the phone as a zome call, as `holochain_p2p` does, so the
++    /// original signature must be present.
++    RemoteSignal {
++        dna_hash: DnaHash,
++        to_agent: AgentPubKey,
++        zome_call_params_serialized: ExternIO,
++        signature: Signature,
++    },
++    RemoteSignalDirect {
++        dna_hash: DnaHash,
++        to_agent: AgentPubKey,
++        signal: Vec<u8>,
++        from_agent: AgentPubKey,
++        signature: Signature,
++    },
++}
++
++/// Durable linker to phone items.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub enum InboxItem {
++    /// Receipts a validator sent for this agent's ops, held unchanged.
++    ValidationReceipts {
++        dna_hash: DnaHash,
++        to_agent: AgentPubKey,
++        receipts: ValidationReceiptBundle,
++        received_at: Timestamp,
++    },
++}
+diff --git a/native-protocol/src/receipt.rs b/native-protocol/src/receipt.rs
+new file mode 100644
+index 0000000..cdab9db
+--- /dev/null
++++ b/native-protocol/src/receipt.rs
+@@ -0,0 +1,181 @@
++//! Signed evidence that a linker has durably taken custody of ops.
++//!
++//! This is a storage commitment, not a validation receipt: it says the linker
++//! holds the bytes until `retain_until` or hands them to a named receiver. A
++//! `ValidationReceipt` from an authority remains the only evidence of
++//! validation.
++
++use crate::{ErrorKind, ProtocolError, PROTOCOL_VERSION};
++use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
++use holochain_types::prelude::*;
++use serde::{Deserialize, Serialize};
++
++/// Signatures are over this prefix followed by the encoded body, so they can
++/// never be confused with any other message the linker key signs.
++const ACCEPTANCE_DOMAIN: &[u8] = b"h2hc-linker/acceptance-receipt/v1\0";
++
++/// A linker's Ed25519 public key.
++#[derive(Clone, Copy, PartialEq, Eq, Hash)]
++pub struct LinkerId(pub [u8; 32]);
++
++impl LinkerId {
++    pub fn from_signing_key(key: &SigningKey) -> Self {
++        Self(key.verifying_key().to_bytes())
++    }
++}
++
++impl std::fmt::Debug for LinkerId {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "LinkerId(")?;
++        for b in &self.0[..8] {
++            write!(f, "{b:02x}")?;
++        }
++        write!(f, "..)")
++    }
++}
++
++impl Serialize for LinkerId {
++    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
++        serde_bytes::Bytes::new(&self.0).serialize(s)
++    }
++}
++
++impl<'de> Deserialize<'de> for LinkerId {
++    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
++        let buf = serde_bytes::ByteBuf::deserialize(d)?;
++        let bytes: [u8; 32] = buf
++            .into_vec()
++            .try_into()
++            .map_err(|_| serde::de::Error::custom("LinkerId must be 32 bytes"))?;
++        Ok(Self(bytes))
++    }
++}
++
++/// What the linker commits to.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++pub struct AcceptanceBody {
++    pub protocol_version: u32,
++    pub linker: LinkerId,
++    pub dna_hash: DnaHash,
++    pub author: AgentPubKey,
++    pub op_hashes: Vec<DhtOpHash>,
++    /// Position in the linker's append-only acceptance log.
++    pub seq: u64,
++    pub accepted_at: Timestamp,
++    /// The linker holds the ops at least until this time, or hands them off.
++    pub retain_until: Timestamp,
++}
++
++/// A signed [`AcceptanceBody`]. Carries the exact signed bytes so a verifier
++/// never depends on re-encoding being canonical.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++pub struct AcceptanceReceipt {
++    #[serde(with = "serde_bytes")]
++    pub body: Vec<u8>,
++    #[serde(with = "serde_bytes")]
++    pub signature: Vec<u8>,
++}
++
++impl AcceptanceReceipt {
++    /// Sign `body` with the linker's key, which must match `body.linker`.
++    pub fn sign(body: &AcceptanceBody, key: &SigningKey) -> Result<Self, ProtocolError> {
++        if body.linker != LinkerId::from_signing_key(key) {
++            return Err(ProtocolError::new(
++                ErrorKind::Internal,
++                "acceptance body names a different linker than the signing key",
++            ));
++        }
++        let body = rmp_serde::to_vec_named(body)
++            .map_err(|e| ProtocolError::new(ErrorKind::Internal, e.to_string()))?;
++        let signature = key.sign(&signed_bytes(&body)).to_bytes().to_vec();
++        Ok(Self { body, signature })
++    }
++
++    /// Check the signature against the linker the phone expects and return
++    /// the body. Callers still check the body covers what they asked for.
++    pub fn verify(&self, linker: &LinkerId) -> Result<AcceptanceBody, ProtocolError> {
++        let bad = |m: &str| ProtocolError::new(ErrorKind::BadSignature, m);
++        let key = VerifyingKey::from_bytes(&linker.0).map_err(|_| bad("invalid linker key"))?;
++        let signature = ed25519_dalek::Signature::from_slice(&self.signature)
++            .map_err(|_| bad("signature is not 64 bytes"))?;
++        key.verify(&signed_bytes(&self.body), &signature)
++            .map_err(|_| bad("acceptance receipt signature does not verify"))?;
++        let body: AcceptanceBody = rmp_serde::from_slice(&self.body)
++            .map_err(|e| ProtocolError::malformed(format!("acceptance body: {e}")))?;
++        if body.linker != *linker {
++            return Err(bad("acceptance body names a different linker"));
++        }
++        if body.protocol_version != PROTOCOL_VERSION {
++            return Err(ProtocolError::new(
++                ErrorKind::VersionMismatch,
++                format!("acceptance body version {}", body.protocol_version),
++            ));
++        }
++        Ok(body)
++    }
++}
++
++fn signed_bytes(body: &[u8]) -> Vec<u8> {
++    let mut out = Vec::with_capacity(ACCEPTANCE_DOMAIN.len() + body.len());
++    out.extend_from_slice(ACCEPTANCE_DOMAIN);
++    out.extend_from_slice(body);
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn body(linker: LinkerId) -> AcceptanceBody {
++        AcceptanceBody {
++            protocol_version: PROTOCOL_VERSION,
++            linker,
++            dna_hash: DnaHash::from_raw_32(vec![1; 32]),
++            author: AgentPubKey::from_raw_32(vec![2; 32]),
++            op_hashes: vec![DhtOpHash::from_raw_32(vec![3; 32])],
++            seq: 7,
++            accepted_at: Timestamp::from_micros(1_000),
++            retain_until: Timestamp::from_micros(2_000),
++        }
++    }
++
++    #[test]
++    fn sign_then_verify_returns_body() {
++        let key = SigningKey::generate(&mut rand::rngs::OsRng);
++        let linker = LinkerId::from_signing_key(&key);
++        let receipt = AcceptanceReceipt::sign(&body(linker), &key).unwrap();
++        assert_eq!(receipt.verify(&linker).unwrap(), body(linker));
++    }
++
++    #[test]
++    fn tampered_body_is_rejected() {
++        let key = SigningKey::generate(&mut rand::rngs::OsRng);
++        let linker = LinkerId::from_signing_key(&key);
++        let mut receipt = AcceptanceReceipt::sign(&body(linker), &key).unwrap();
++        let last = receipt.body.len() - 1;
++        receipt.body[last] ^= 1;
++        assert_eq!(
++            receipt.verify(&linker).unwrap_err().kind,
++            ErrorKind::BadSignature
++        );
++    }
++
++    #[test]
++    fn receipt_from_another_linker_is_rejected() {
++        let key = SigningKey::generate(&mut rand::rngs::OsRng);
++        let other = SigningKey::generate(&mut rand::rngs::OsRng);
++        let receipt =
++            AcceptanceReceipt::sign(&body(LinkerId::from_signing_key(&key)), &key).unwrap();
++        let err = receipt
++            .verify(&LinkerId::from_signing_key(&other))
++            .unwrap_err();
++        assert_eq!(err.kind, ErrorKind::BadSignature);
++    }
++
++    #[test]
++    fn signing_with_a_mismatched_key_fails() {
++        let key = SigningKey::generate(&mut rand::rngs::OsRng);
++        let other = SigningKey::generate(&mut rand::rngs::OsRng);
++        assert!(AcceptanceReceipt::sign(&body(LinkerId::from_signing_key(&other)), &key).is_err());
++    }
++}
+diff --git a/src/auth/admin.rs b/src/auth/admin.rs
+index 652c115..c36842a 100644
+--- a/src/auth/admin.rs
++++ b/src/auth/admin.rs
+@@ -164,6 +164,7 @@ mod tests {
+             temp_op_store: None,
+             dht_query: None,
+             auth_store: Some(auth_store),
++            conductor_links: None,
+         }
+     }
+ 
+diff --git a/src/auth/middleware.rs b/src/auth/middleware.rs
+index 7991553..f2b94b1 100644
+--- a/src/auth/middleware.rs
++++ b/src/auth/middleware.rs
+@@ -192,6 +192,7 @@ mod tests {
+             temp_op_store: None,
+             dht_query: None,
+             auth_store: Some(auth_store),
++            conductor_links: None,
+         }
+     }
+ 
+diff --git a/src/auth/store.rs b/src/auth/store.rs
+index 50982f9..49511c0 100644
+--- a/src/auth/store.rs
++++ b/src/auth/store.rs
+@@ -77,8 +77,25 @@ impl AuthStore {
+     // --- Agent management (delegated) ---
+ 
+     pub async fn add_agent(&self, agent: AllowedAgent) {
++        let gate = self.role_dispatch_gate();
++        let _gate = gate.lock().await;
++        let key = agent.agent_pubkey.clone();
++        let previous = self.get_agent(&key).await;
++        let touches_native = agent.capabilities.contains(&Capability::NativeConductor)
++            || previous
++                .as_ref()
++                .is_some_and(|prior| prior.capabilities.contains(&Capability::NativeConductor));
++        let changed = previous.is_some_and(|prior| prior.capabilities != agent.capabilities);
++        if touches_native && changed {
++            if let Err(e) = self.store.revoke_sessions_for_agent(&key).await {
++                tracing::error!(error = %e, "Failed to revoke previous admission sessions");
++                return;
++            }
++        }
+         if let Err(e) = self.store.add_agent(agent).await {
+             tracing::error!(error = %e, "Failed to add agent");
++        } else if touches_native && changed {
++            let _ = self.revocations.send(key);
+         }
+     }
+ 
+@@ -132,6 +149,16 @@ impl AuthStore {
+     // --- Session management (delegated) ---
+ 
+     pub async fn create_session(&self, agent_pubkey: &AgentPubKey) -> Option<SessionToken> {
++        let gate = self.role_dispatch_gate();
++        let _gate = gate.lock().await;
++        if self
++            .get_agent(agent_pubkey)
++            .await?
++            .capabilities
++            .contains(&Capability::NativeConductor)
++        {
++            return None;
++        }
+         self.store
+             .create_session(agent_pubkey)
+             .await
+@@ -142,13 +169,20 @@ impl AuthStore {
+     }
+ 
+     pub async fn validate_session(&self, token: &str) -> Option<SessionInfo> {
+-        self.store
++        let session = self
++            .store
+             .validate_session(token)
+             .await
+             .unwrap_or_else(|e| {
+                 tracing::error!(error = %e, "Failed to validate session");
+                 None
+-            })
++            })?;
++        (!self
++            .get_agent(&session.agent_pubkey)
++            .await?
++            .capabilities
++            .contains(&Capability::NativeConductor))
++        .then_some(session)
+     }
+ 
+     pub async fn revoke_session(&self, token: &str) -> bool {
+diff --git a/src/auth/types.rs b/src/auth/types.rs
+index f1e29a0..228c7ac 100644
+--- a/src/auth/types.rs
++++ b/src/auth/types.rs
+@@ -14,6 +14,8 @@ pub enum Capability {
+     DhtWrite,
+     /// GET /k2/* endpoints
+     K2,
++    /// Dedicated native cell identity, excluded from the browser session routes.
++    NativeConductor,
+     /// Seated player -> host; operator grants independently of DHT and signals.
+     GameRoleRequest,
+     /// Host -> one committed-seat recipient; operator grants independently.
+diff --git a/src/conductor_link/admission.rs b/src/conductor_link/admission.rs
+new file mode 100644
+index 0000000..90e0e56
+--- /dev/null
++++ b/src/conductor_link/admission.rs
+@@ -0,0 +1,210 @@
++//! Checks before the linker takes custody of published ops.
++//!
++//! This is admission, not DNA validation: the linker confirms each op is what
++//! it claims to be (signed by its author, entry matching its hash, basis
++//! consistent) so it never stores or serves forged data. Whether the data is
++//! valid under the DNA's rules is the authorities' decision.
++
++use super::store::AdmittedOp;
++use ed25519_dalek::{Verifier, VerifyingKey};
++use h2hc_protocol::{ErrorKind, ProtocolError, PublishRequest};
++use holochain_types::prelude::*;
++
++fn rejected(msg: String) -> ProtocolError {
++    ProtocolError::new(ErrorKind::Rejected, msg)
++}
++
++pub(crate) fn admit(req: &PublishRequest) -> Result<Vec<AdmittedOp>, ProtocolError> {
++    if req.ops.is_empty() || req.ops.len() > 64 {
++        return Err(ProtocolError::malformed(
++            "publish request must hold between 1 and 64 ops",
++        ));
++    }
++    let mut out = Vec::with_capacity(req.ops.len());
++    for op in &req.ops {
++        let DhtOp::ChainOp(chain_op) = op else {
++            return Err(ProtocolError::unsupported(
++                "warrant publishing through a linker",
++            ));
++        };
++        let signed = chain_op.signed_action();
++        let action = signed.data();
++        if action.author() != &req.author {
++            return Err(rejected(format!(
++                "op authored by {}, published by {}",
++                action.author(),
++                req.author
++            )));
++        }
++        if matches!(&action.data, ActionData::Dna(data) if data.dna_hash != req.dna_hash) {
++            return Err(rejected("genesis belongs to a different DNA".into()));
++        }
++        if action.entry_visibility() == Some(&EntryVisibility::Private)
++            && matches!(chain_op.op_entry(), Some(OpEntry::Present(_)))
++        {
++            return Err(rejected("private entries cannot be published".into()));
++        }
++        verify_action_signature(action, signed.signature())?;
++        if let (Some(expected), Some(OpEntry::Present(entry))) =
++            (action.entry_hash(), chain_op.op_entry())
++        {
++            if EntryHash::with_data_sync(entry) != *expected {
++                return Err(rejected(
++                    "op entry does not match the action's entry hash".into(),
++                ));
++            }
++        }
++        // Holochain 0.7.1's publish workflow rebuilds the basis from raw
++        // bytes as an ExternalHash, so compare bytes, not typed hashes.
++        if op.dht_basis().get_raw_36() != req.basis.get_raw_36() {
++            return Err(ProtocolError::malformed(
++                "op basis differs from the request's basis",
++            ));
++        }
++        let bytes = holochain_serialized_bytes::encode(op)
++            .map_err(|e| ProtocolError::malformed(format!("encode op: {e}")))?;
++        out.push(AdmittedOp {
++            hash: DhtOpHashed::from_content_sync(op.clone()).into_hash(),
++            bytes,
++        });
++    }
++    Ok(out)
++}
++
++/// Holochain signs the MessagePack encoding of the action with the author's key.
++fn verify_action_signature(action: &Action, signature: &Signature) -> Result<(), ProtocolError> {
++    let bad = |m: &str| ProtocolError::new(ErrorKind::BadSignature, m);
++    let bytes = holochain_serialized_bytes::encode(action)
++        .map_err(|e| ProtocolError::malformed(format!("encode action: {e}")))?;
++    let key_bytes: [u8; 32] = action
++        .author()
++        .get_raw_32()
++        .try_into()
++        .map_err(|_| bad("author key is not 32 bytes"))?;
++    let key = VerifyingKey::from_bytes(&key_bytes).map_err(|_| bad("invalid author key"))?;
++    key.verify(&bytes, &ed25519_dalek::Signature::from_bytes(&signature.0))
++        .map_err(|_| bad("action signature does not verify"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use ed25519_dalek::{Signer, SigningKey};
++    use holochain_serialized_bytes::prelude::{SerializedBytes, UnsafeBytes};
++
++    fn entry(bytes: Vec<u8>) -> Entry {
++        Entry::App(AppEntryBytes(SerializedBytes::from(UnsafeBytes::from(
++            bytes,
++        ))))
++    }
++
++    fn agent(key: &SigningKey) -> AgentPubKey {
++        AgentPubKey::from_raw_32(key.verifying_key().to_bytes().to_vec())
++    }
++
++    /// A create-record op for `author`, signed with `signer`.
++    fn op(author: &AgentPubKey, signer: &SigningKey, entry: Entry) -> (Action, DhtOp) {
++        let action = Action {
++            header: ActionHeader {
++                author: author.clone(),
++                timestamp: Timestamp::from_micros(1_000),
++                action_seq: 3,
++                prev_action: Some(ActionHash::from_raw_32(vec![9; 32])),
++            },
++            data: ActionData::Create(CreateData {
++                entry_type: EntryType::App(AppEntryDef {
++                    entry_index: 0.into(),
++                    zome_index: 0.into(),
++                    visibility: EntryVisibility::Public,
++                }),
++                entry_hash: EntryHash::with_data_sync(&entry),
++            }),
++        };
++        let sig = signer.sign(&holochain_serialized_bytes::encode(&action).unwrap());
++        let signed = SignedAction::new(action.clone(), Signature::from(sig.to_bytes()));
++        (
++            action,
++            DhtOp::ChainOp(Box::new(ChainOp::CreateRecord(
++                signed,
++                OpEntry::Present(entry),
++            ))),
++        )
++    }
++
++    fn request(author: AgentPubKey, op: DhtOp) -> PublishRequest {
++        PublishRequest {
++            dna_hash: DnaHash::from_raw_32(vec![1; 32]),
++            author,
++            basis: op.dht_basis(),
++            ops: vec![op],
++        }
++    }
++
++    fn key() -> SigningKey {
++        SigningKey::from_bytes(&rand::random::<[u8; 32]>())
++    }
++
++    #[test]
++    fn a_correctly_signed_op_is_admitted() {
++        let k = key();
++        let (_, op) = op(&agent(&k), &k, entry(vec![1, 2, 3]));
++        let admitted = admit(&request(agent(&k), op.clone())).unwrap();
++        assert_eq!(
++            admitted[0].hash,
++            DhtOpHashed::from_content_sync(op).into_hash()
++        );
++    }
++
++    #[test]
++    fn a_forged_signature_is_rejected() {
++        let (author, forger) = (key(), key());
++        let (_, op) = op(&agent(&author), &forger, entry(vec![1]));
++        assert_eq!(
++            admit(&request(agent(&author), op)).unwrap_err().kind,
++            ErrorKind::BadSignature
++        );
++    }
++
++    #[test]
++    fn an_op_published_by_someone_else_is_rejected() {
++        let (author, publisher) = (key(), key());
++        let (_, op) = op(&agent(&author), &author, entry(vec![1]));
++        assert_eq!(
++            admit(&request(agent(&publisher), op)).unwrap_err().kind,
++            ErrorKind::Rejected
++        );
++    }
++
++    #[test]
++    fn a_swapped_entry_is_rejected() {
++        let k = key();
++        let (action, _) = op(&agent(&k), &k, entry(vec![1]));
++        let sig = k.sign(&holochain_serialized_bytes::encode(&action).unwrap());
++        let swapped = DhtOp::ChainOp(Box::new(ChainOp::CreateRecord(
++            SignedAction::new(action, Signature::from(sig.to_bytes())),
++            OpEntry::Present(entry(vec![2])),
++        )));
++        assert_eq!(
++            admit(&request(agent(&k), swapped)).unwrap_err().kind,
++            ErrorKind::Rejected
++        );
++    }
++
++    #[test]
++    fn an_untyped_basis_with_the_same_bytes_is_admitted() {
++        let k = key();
++        let (_, op) = op(&agent(&k), &k, entry(vec![1]));
++        let mut req = request(agent(&k), op);
++        req.basis = ExternalHash::from_raw_36(req.basis.get_raw_36().to_vec()).into();
++        assert!(admit(&req).is_ok());
++    }
++
++    #[test]
++    fn a_basis_that_does_not_match_the_op_is_malformed() {
++        let k = key();
++        let (_, op) = op(&agent(&k), &k, entry(vec![1]));
++        let mut req = request(agent(&k), op);
++        req.basis = ActionHash::from_raw_32(vec![7; 32]).into();
++        assert_eq!(admit(&req).unwrap_err().kind, ErrorKind::Malformed);
++    }
++}
+diff --git a/src/conductor_link/mod.rs b/src/conductor_link/mod.rs
+new file mode 100644
+index 0000000..e902296
+--- /dev/null
++++ b/src/conductor_link/mod.rs
+@@ -0,0 +1,721 @@
++//! Opt-in native DHT sessions for admitted zero-arc conductors.
++
++mod admission;
++pub(crate) mod store;
++
++use crate::auth::{AuthStore, Capability};
++use crate::dht_query::DhtQuery;
++use crate::gateway_kitsune::GatewayKitsune;
++use crate::proxy_agent::AgentSigner;
++use crate::temp_op_store::TempOpStoreHandle;
++use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
++use axum::extract::State;
++use axum::response::{IntoResponse, Response as HttpResponse};
++use bytes::Bytes;
++use ed25519_dalek::VerifyingKey;
++use futures::{SinkExt, StreamExt};
++use h2hc_protocol::Call;
++use h2hc_protocol::*;
++use holochain_p2p::WireMessage;
++use holochain_types::prelude::*;
++use kitsune2_api::{AgentInfo, Url};
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, RwLock};
++use std::time::Duration;
++use store::AcceptanceStore;
++use tokio::sync::{broadcast, mpsc, oneshot};
++use tracing::{debug, warn};
++
++const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
++const MAX_QUERY_TIME: Duration = Duration::from_secs(15);
++const MAX_OPEN_CONNECTIONS: usize = 128;
++const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
++type Cell = (DnaHash, AgentPubKey);
++
++fn internal(e: impl std::fmt::Display) -> ProtocolError {
++    ProtocolError::new(ErrorKind::Internal, e.to_string())
++}
++
++fn denied() -> ProtocolError {
++    ProtocolError::new(
++        ErrorKind::Unauthorized,
++        "native registration or operation denied",
++    )
++}
++
++fn bounded(mut options: QueryOptions) -> QueryOptions {
++    options.remote_agent_count = options.remote_agent_count.min(5);
++    options.timeout_ms = Some(options.timeout_ms.unwrap_or(15_000).min(15_000));
++    options
++}
++
++struct Connection {
++    tx: mpsc::Sender<Frame>,
++    calls: Mutex<HashMap<u64, oneshot::Sender<Result<Reply, ProtocolError>>>>,
++    next_call: AtomicU64,
++}
++
++impl Connection {
++    fn send(&self, frame: Frame) -> Result<(), ProtocolError> {
++        self.tx
++            .try_send(frame)
++            .map_err(|_| ProtocolError::new(ErrorKind::Offline, "native socket queue unavailable"))
++    }
++
++    async fn call(&self, body: Call) -> Result<Reply, ProtocolError> {
++        let id = self.next_call.fetch_add(1, Ordering::Relaxed);
++        let (tx, rx) = oneshot::channel();
++        self.calls.lock().unwrap().insert(id, tx);
++        let pending = PendingCall {
++            connection: self,
++            id,
++        };
++        pending.connection.send(Frame::Call { id, body })?;
++        tokio::time::timeout(HANDSHAKE_TIMEOUT, rx)
++            .await
++            .map_err(|_| ProtocolError::new(ErrorKind::Timeout, "native challenge expired"))?
++            .map_err(|_| ProtocolError::new(ErrorKind::Offline, "native socket closed"))?
++    }
++}
++
++struct PendingCall<'a> {
++    connection: &'a Connection,
++    id: u64,
++}
++
++impl Drop for PendingCall<'_> {
++    fn drop(&mut self) {
++        self.connection.calls.lock().unwrap().remove(&self.id);
++    }
++}
++
++#[derive(Clone)]
++pub struct ConductorLinks {
++    inner: Arc<Inner>,
++    auth: AuthStore,
++}
++
++struct Inner {
++    store: Arc<AcceptanceStore>,
++    gateway: GatewayKitsune,
++    dht_query: DhtQuery,
++    temp_ops: TempOpStoreHandle,
++    dna: DnaHash,
++    routes: RwLock<HashMap<AgentPubKey, Arc<Connection>>>,
++    slots: Arc<tokio::sync::Semaphore>,
++}
++
++impl std::fmt::Debug for ConductorLinks {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("ConductorLinks").finish_non_exhaustive()
++    }
++}
++
++impl ConductorLinks {
++    pub(crate) fn new(
++        store: Arc<AcceptanceStore>,
++        gateway: GatewayKitsune,
++        dht_query: DhtQuery,
++        temp_ops: TempOpStoreHandle,
++        auth: AuthStore,
++        dna: DnaHash,
++    ) -> Self {
++        Self {
++            inner: Arc::new(Inner {
++                store,
++                gateway,
++                dht_query,
++                temp_ops,
++                dna,
++                routes: Default::default(),
++                slots: Arc::new(tokio::sync::Semaphore::new(MAX_OPEN_CONNECTIONS)),
++            }),
++            auth,
++        }
++    }
++    /// Make retained ops fetchable again after a restart.
++    pub(crate) async fn reload_retained_ops(&self) -> anyhow::Result<usize> {
++        let ops = self.inner.store.retained_ops(&self.inner.dna)?;
++        let n = ops.len();
++        for (bytes, keep_for) in ops {
++            if let Err(e) = self
++                .inner
++                .temp_ops
++                .retain_op(Bytes::from(bytes), keep_for)
++                .await
++            {
++                warn!(%e, "could not reload a retained op");
++            }
++        }
++        Ok(n)
++    }
++
++    fn route(&self, dna: &DnaHash, agent: &AgentPubKey) -> Option<Arc<Connection>> {
++        if dna != &self.inner.dna {
++            return None;
++        }
++        self.inner.routes.read().unwrap().get(agent).cloned()
++    }
++
++    pub(crate) async fn sign_agent_info(
++        &self,
++        agent: &AgentPubKey,
++        agent_info: &AgentInfo,
++    ) -> Result<Bytes, ProtocolError> {
++        let dna = DnaHash::from_k2_space(&agent_info.space);
++        self.require(agent, Capability::NativeConductor).await?;
++        let connection = self.route(&dna, agent).ok_or_else(denied)?;
++        match connection
++            .call(Call::SignAgentInfo {
++                agent_info: agent_info.clone(),
++            })
++            .await?
++        {
++            Reply::AgentInfoSignature(signature) => Ok(Bytes::copy_from_slice(&signature.0)),
++            _ => Err(denied()),
++        }
++    }
++
++    async fn require(
++        &self,
++        agent: &AgentPubKey,
++        capability: Capability,
++    ) -> Result<(), ProtocolError> {
++        let allowed = self.auth.get_agent(agent).await.ok_or_else(denied)?;
++        if allowed.capabilities.contains(&Capability::NativeConductor)
++            && allowed.capabilities.contains(&capability)
++        {
++            Ok(())
++        } else {
++            Err(denied())
++        }
++    }
++
++    async fn serve(self, socket: WebSocket) {
++        let mut revocations = self.auth.subscribe_revocations();
++        let (mut sink, mut stream) = socket.split();
++        let hello = tokio::time::timeout(HANDSHAKE_TIMEOUT, next_frame(&mut stream)).await;
++        let Ok(Some(Frame::Hello(hello))) = hello else {
++            return;
++        };
++        if !hello.versions.contains(&PROTOCOL_VERSION) || hello.session_token.is_some() {
++            return;
++        }
++
++        let (tx, mut rx) = mpsc::channel(16);
++        let (command_tx, mut commands) = mpsc::channel(16);
++        let connection = Arc::new(Connection {
++            tx,
++            calls: Default::default(),
++            next_call: AtomicU64::new(1),
++        });
++        let writer = tokio::spawn(async move {
++            while let Some(frame) = rx.recv().await {
++                let Ok(bytes) = codec::encode(&frame) else {
++                    break;
++                };
++                if tokio::time::timeout(HANDSHAKE_TIMEOUT, sink.send(Message::Binary(bytes.into())))
++                    .await
++                    .map_or(true, |result| result.is_err())
++                {
++                    break;
++                }
++            }
++        });
++        let reply_connection = connection.clone();
++        let reader = tokio::spawn(async move {
++            while let Some(frame) = next_frame(&mut stream).await {
++                match frame {
++                    Frame::Reply { id, body } => {
++                        if let Some(waiter) = reply_connection.calls.lock().unwrap().remove(&id) {
++                            let _ = waiter.send(body);
++                        }
++                    }
++                    frame @ (Frame::Request { .. } | Frame::Ack { .. }) => {
++                        if command_tx.try_send(frame).is_err() {
++                            break;
++                        }
++                    }
++                    _ => break,
++                }
++            }
++            reply_connection.calls.lock().unwrap().clear();
++        });
++        let mut cell = None;
++        if connection
++            .send(Frame::Welcome(Welcome {
++                version: PROTOCOL_VERSION,
++                linker: self.inner.store.linker(),
++            }))
++            .is_ok()
++        {
++            loop {
++                let frame = tokio::select! {
++                    biased;
++                    notice = revocations.recv() => {
++                        if revoked(&cell, notice) { break; }
++                        continue;
++                    },
++                    frame = tokio::time::timeout(Duration::from_secs(if cell.is_some() { 180 } else { 10 }), commands.recv()) => frame.ok().flatten(),
++                };
++                let Some(frame) = frame else { break };
++                match frame {
++                    Frame::Request { id, body } => {
++                        let body = self.request(&connection, &mut cell, body).await;
++                        // Never return data to a session whose revocation arrived during a request.
++                        if drain_revocations(&cell, &mut revocations) {
++                            break;
++                        }
++                        if connection.send(Frame::Response { id, body }).is_err() {
++                            break;
++                        }
++                    }
++                    Frame::Ack { seq } => {
++                        if let Some((dna, agent)) = &cell {
++                            let gate = self.auth.role_dispatch_gate();
++                            let _gate = gate.lock().await;
++                            if self
++                                .require(agent, Capability::NativeConductor)
++                                .await
++                                .is_err()
++                            {
++                                break;
++                            }
++                            match self.inner.store.inbox_ack_for(dna, agent, seq) {
++                                Ok(true) => self.send_inbox(&connection, dna, agent),
++                                Ok(false) => {}
++                                Err(error) => {
++                                    tracing::warn!(%error, "could not acknowledge native receipt")
++                                }
++                            }
++                        }
++                    }
++                    _ => unreachable!("reader filters frame types"),
++                }
++            }
++        }
++        reader.abort();
++        writer.abort();
++        connection.calls.lock().unwrap().clear();
++        if let Some((dna, agent)) = cell {
++            self.leave(&dna, &agent, &connection).await;
++        }
++    }
++
++    async fn join(
++        &self,
++        connection: &Arc<Connection>,
++        cell: &mut Option<Cell>,
++        dna: DnaHash,
++        agent: AgentPubKey,
++    ) -> Result<Response, ProtocolError> {
++        if dna != self.inner.dna {
++            return Err(denied());
++        }
++        self.require(&agent, Capability::NativeConductor).await?;
++        if let Some(existing) = cell {
++            return if existing == &(dna, agent) {
++                Ok(Response::Done)
++            } else {
++                Err(denied())
++            };
++        }
++        let challenge = NativeAdmissionChallenge {
++            linker: self.inner.store.linker(),
++            dna: dna.clone(),
++            agent: agent.clone(),
++            nonce: rand::random(),
++            expires_at_ms: Timestamp::now().as_micros() / 1000 + NATIVE_ADMISSION_LIFETIME_MS,
++        };
++        let expires = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
++        let Reply::NativeAdmissionSignature(signature) = connection
++            .call(Call::NativeAdmission(challenge.clone()))
++            .await?
++        else {
++            return Err(denied());
++        };
++        verify_proof(&challenge, &signature, expires)?;
++        self.require(&agent, Capability::NativeConductor).await?;
++        if self.inner.gateway.is_agent_joined(&dna, &agent).await {
++            return Err(denied());
++        }
++        {
++            let mut routes = self.inner.routes.write().unwrap();
++            let std::collections::hash_map::Entry::Vacant(route) = routes.entry(agent.clone())
++            else {
++                return Err(denied());
++            };
++            route.insert(connection.clone());
++        }
++        *cell = Some((dna.clone(), agent.clone()));
++        let joined = self
++            .inner
++            .gateway
++            .agent_join_with_signer(&dna, &agent, AgentSigner::Conductor(self.clone()))
++            .await;
++        if let Err(error) = joined {
++            self.leave(&dna, &agent, connection).await;
++            *cell = None;
++            return Err(internal(error));
++        }
++        self.send_inbox(connection, &dna, &agent);
++        tracing::info!(%dna, %agent, "authenticated native cell registered");
++        Ok(Response::Done)
++    }
++
++    async fn leave(&self, dna: &DnaHash, agent: &AgentPubKey, connection: &Arc<Connection>) {
++        if self
++            .route(dna, agent)
++            .is_some_and(|owner| Arc::ptr_eq(&owner, connection))
++        {
++            // Keep the reservation through cleanup so an old socket cannot remove a successor.
++            self.inner.gateway.native_agent_leave(dna, agent).await;
++            self.inner.routes.write().unwrap().remove(agent);
++        }
++    }
++
++    fn send_inbox(&self, connection: &Connection, dna: &DnaHash, agent: &AgentPubKey) {
++        match self.inner.store.inbox_for(dna, agent) {
++            Ok(Some((seq, item))) => {
++                let _ = connection.send(Frame::Deliver { seq, item });
++            }
++            Ok(None) => {}
++            Err(error) => tracing::warn!(%error, "could not read native receipt inbox"),
++        }
++    }
++
++    async fn request(
++        &self,
++        connection: &Arc<Connection>,
++        cell: &mut Option<Cell>,
++        request: Request,
++    ) -> Result<Response, ProtocolError> {
++        let request = match request {
++            Request::Join { dna_hash, agent } => {
++                return self.join(connection, cell, dna_hash, agent).await
++            }
++            other => other,
++        };
++        let Some((dna, agent)) = cell.clone() else {
++            return Err(denied());
++        };
++        self.require(&agent, Capability::NativeConductor).await?;
++        match &request {
++            Request::Leave {
++                dna_hash,
++                agent: requested,
++            } if dna_hash == &dna && requested == &agent => {
++                self.leave(&dna, &agent, connection).await;
++                *cell = None;
++                return Ok(Response::Done);
++            }
++            Request::Publish(req) if req.author == agent && req.dna_hash == dna => {}
++            Request::Get { dna_hash, .. }
++            | Request::GetLinks { dna_hash, .. }
++            | Request::CountLinks { dna_hash, .. }
++            | Request::GetAgentActivity { dna_hash, .. }
++            | Request::GetAgentActivityMulti { dna_hash, .. }
++            | Request::MustGetAgentActivity { dna_hash, .. }
++                if dna_hash == &dna =>
++            {
++                self.require(&agent, Capability::DhtRead).await?
++            }
++            _ => return Err(denied()),
++        }
++        let q = &self.inner.dht_query;
++        match request {
++            Request::Publish(req) => self.publish(req).await,
++            Request::Get {
++                dna_hash,
++                hash,
++                options,
++            } => q
++                .sourced_get(&dna_hash, hash, &bounded(options))
++                .await
++                .map(Response::Get),
++            Request::GetLinks {
++                dna_hash,
++                key,
++                options,
++            } => q
++                .sourced_get_links(&dna_hash, key, &bounded(options))
++                .await
++                .map(Response::GetLinks),
++            Request::CountLinks {
++                dna_hash,
++                query,
++                options,
++            } => q
++                .sourced_count_links(&dna_hash, query, &bounded(options))
++                .await
++                .map(Response::CountLinks),
++            Request::GetAgentActivity {
++                dna_hash,
++                agent,
++                filter,
++                activity,
++                options,
++            } => {
++                let timeout = options
++                    .timeout_ms
++                    .map(Duration::from_millis)
++                    .unwrap_or(q.default_timeout())
++                    .min(MAX_QUERY_TIME);
++                q.sourced_agent_activity(
++                    &dna_hash,
++                    agent,
++                    filter,
++                    &activity,
++                    options.remote_agent_count.min(5) as usize,
++                    options.as_race,
++                    timeout,
++                )
++                .await
++                .map(Response::AgentActivity)
++            }
++            Request::GetAgentActivityMulti {
++                dna_hash,
++                agent,
++                filter,
++                activity,
++                target_peer_count,
++                required_responses,
++                timeout_ms,
++            } => {
++                let timeout = timeout_ms
++                    .map(Duration::from_millis)
++                    .unwrap_or(q.default_timeout())
++                    .min(MAX_QUERY_TIME);
++                let answers = q
++                    .sourced_agent_activity(
++                        &dna_hash,
++                        agent,
++                        filter,
++                        &activity,
++                        target_peer_count.min(5) as usize,
++                        false,
++                        timeout,
++                    )
++                    .await?;
++                if answers.len() < required_responses as usize {
++                    return Err(ProtocolError::new(
++                        ErrorKind::InsufficientResponses {
++                            received: answers.len() as u32,
++                            required: required_responses as u32,
++                        },
++                        "too few authorities answered",
++                    ));
++                }
++                Ok(Response::AgentActivity(answers))
++            }
++            Request::MustGetAgentActivity {
++                dna_hash,
++                author,
++                filter,
++                options,
++            } => q
++                .sourced_must_get_agent_activity(&dna_hash, author, filter, &bounded(options))
++                .await
++                .map(Response::MustGetAgentActivity),
++            _ => Err(denied()),
++        }
++    }
++
++    async fn publish(&self, req: PublishRequest) -> Result<Response, ProtocolError> {
++        self.require(&req.author, Capability::DhtWrite).await?;
++        let admitted = admission::admit(&req)?;
++        let dispatch_gate = self.auth.role_dispatch_gate();
++        let gate = dispatch_gate.lock().await;
++        self.require(&req.author, Capability::DhtWrite).await?;
++        let store = self.inner.store.clone();
++        let (dna, author) = (req.dna_hash.clone(), req.author.clone());
++        let (receipt, admitted) = tokio::task::spawn_blocking(move || {
++            store
++                .accept(&dna, &author, &admitted)
++                .map(|r| (r, admitted))
++        })
++        .await
++        .map_err(internal)??;
++        drop(gate);
++
++        // Committed: make the ops fetchable, then tell authorities.
++        let mut op_ids = Vec::with_capacity(admitted.len());
++        for op in admitted {
++            match self
++                .inner
++                .temp_ops
++                .retain_op(Bytes::from(op.bytes), self.inner.store.retention())
++                .await
++            {
++                Ok(id) => op_ids.push(id),
++                Err(e) => warn!(%e, "accepted op could not be made fetchable"),
++            }
++        }
++        let (gateway, dna, loc) = (
++            self.inner.gateway.clone(),
++            req.dna_hash.clone(),
++            req.basis.get_loc(),
++        );
++        tokio::spawn(async move {
++            match gateway
++                .publish_ops_requesting_receipts(&dna, op_ids, loc)
++                .await
++            {
++                Ok(0) => debug!("no authorities reachable yet; the conductor will republish"),
++                Ok(n) => debug!(peers = n, "published accepted ops"),
++                Err(e) => warn!(%e, "publishing accepted ops failed"),
++            }
++        });
++        Ok(Response::PublishAccepted(receipt))
++    }
++
++    pub(crate) fn claims(&self, dna: &DnaHash, msg: &WireMessage) -> bool {
++        if dna == &self.inner.dna && matches!(msg, WireMessage::SendValidationReceiptsReq { .. }) {
++            return true;
++        }
++        let target = match msg {
++            WireMessage::CallRemoteReq { to_agent, .. }
++            | WireMessage::RemoteSignalEvt { to_agent, .. }
++            | WireMessage::RemoteSignalDirectEvt { to_agent, .. }
++            | WireMessage::GetReq { to_agent, .. }
++            | WireMessage::GetLinksReq { to_agent, .. }
++            | WireMessage::CountLinksReq { to_agent, .. }
++            | WireMessage::GetAgentActivityReq { to_agent, .. }
++            | WireMessage::MustGetAgentActivityReq { to_agent, .. } => to_agent,
++            _ => return false,
++        };
++        self.route(dna, target).is_some()
++    }
++
++    pub(crate) async fn on_incoming(&self, dna: DnaHash, peer: Url, msg: WireMessage) {
++        let answer = match msg {
++            WireMessage::SendValidationReceiptsReq {
++                msg_id,
++                to_agent,
++                receipts,
++            } => {
++                let gate = self.auth.role_dispatch_gate();
++                let _gate = gate.lock().await;
++                if self
++                    .require(&to_agent, Capability::NativeConductor)
++                    .await
++                    .is_err()
++                {
++                    return;
++                }
++                let item = InboxItem::ValidationReceipts {
++                    dna_hash: dna.clone(),
++                    to_agent: to_agent.clone(),
++                    receipts,
++                    received_at: Timestamp::now(),
++                };
++                match self.inner.store.inbox_push(&dna, &to_agent, &item) {
++                    Ok(first) => {
++                        if first {
++                            if let Some(connection) = self.route(&dna, &to_agent) {
++                                self.send_inbox(&connection, &dna, &to_agent);
++                            }
++                        }
++                        WireMessage::SendValidationReceiptsRes { msg_id }
++                    }
++                    Err(error) => WireMessage::ErrorRes {
++                        msg_id,
++                        error: error.to_string(),
++                    },
++                }
++            }
++            WireMessage::CallRemoteReq { msg_id, .. }
++            | WireMessage::GetReq { msg_id, .. }
++            | WireMessage::GetLinksReq { msg_id, .. }
++            | WireMessage::CountLinksReq { msg_id, .. }
++            | WireMessage::GetAgentActivityReq { msg_id, .. }
++            | WireMessage::MustGetAgentActivityReq { msg_id, .. } => WireMessage::ErrorRes {
++                msg_id,
++                error: "operation unavailable for native zero-arc cells".into(),
++            },
++            _ => return,
++        };
++        if let Ok(space) = self.inner.gateway.get_or_create_space(&dna).await {
++            if let Ok(bytes) = WireMessage::encode_batch(&[&answer]) {
++                let _ = space.send_notify(peer, bytes).await;
++            }
++        }
++    }
++}
++
++fn verify_proof(
++    challenge: &NativeAdmissionChallenge,
++    signature: &Signature,
++    expires: tokio::time::Instant,
++) -> Result<(), ProtocolError> {
++    if tokio::time::Instant::now() >= expires
++        || Timestamp::now().as_micros() / 1000 >= challenge.expires_at_ms
++    {
++        return Err(denied());
++    }
++    let key = VerifyingKey::from_bytes(
++        challenge
++            .agent
++            .get_raw_32()
++            .try_into()
++            .map_err(|_| denied())?,
++    )
++    .map_err(|_| denied())?;
++    key.verify_strict(
++        &challenge.signing_bytes(),
++        &ed25519_dalek::Signature::from_bytes(&signature.0),
++    )
++    .map_err(|_| denied())
++}
++
++fn revoked(cell: &Option<Cell>, notice: Result<AgentPubKey, broadcast::error::RecvError>) -> bool {
++    match notice {
++        Ok(agent) => cell.as_ref().is_some_and(|(_, own)| own == &agent),
++        Err(_) => true,
++    }
++}
++
++fn drain_revocations(
++    cell: &Option<Cell>,
++    revocations: &mut broadcast::Receiver<AgentPubKey>,
++) -> bool {
++    loop {
++        match revocations.try_recv() {
++            Ok(agent) if !revoked(cell, Ok(agent.clone())) => continue,
++            Err(broadcast::error::TryRecvError::Empty) => return false,
++            _ => return true,
++        }
++    }
++}
++
++async fn next_frame(stream: &mut futures::stream::SplitStream<WebSocket>) -> Option<Frame> {
++    loop {
++        match stream.next().await? {
++            Ok(Message::Binary(bytes)) => return codec::decode(&bytes).ok(),
++            Ok(Message::Ping(_) | Message::Pong(_)) => {}
++            _ => return None,
++        }
++    }
++}
++
++pub async fn conductor_ws_handler(
++    ws: WebSocketUpgrade,
++    State(state): State<crate::service::AppState>,
++) -> HttpResponse {
++    let Some(links) = state.conductor_links else {
++        return axum::http::StatusCode::NOT_FOUND.into_response();
++    };
++    let Ok(slot) = links.inner.slots.clone().try_acquire_owned() else {
++        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
++    };
++    ws.max_frame_size(MAX_FRAME_BYTES)
++        .max_message_size(MAX_FRAME_BYTES)
++        .on_upgrade(move |socket| async move {
++            let _slot = slot;
++            links.serve(socket).await
++        })
++}
++
++#[cfg(test)]
++mod security_tests;
+diff --git a/src/conductor_link/security_tests.rs b/src/conductor_link/security_tests.rs
+new file mode 100644
+index 0000000..b681708
+--- /dev/null
++++ b/src/conductor_link/security_tests.rs
+@@ -0,0 +1,287 @@
++use super::*;
++use crate::auth::AllowedAgent;
++use crate::config::{Configuration, SessionStoreConfig};
++use crate::identity::IdentityConfig;
++use crate::router::create_router;
++use crate::service::LinkerService;
++use ed25519_dalek::{Signer, SigningKey};
++use tokio::net::{TcpListener, TcpStream};
++use tokio_tungstenite::{connect_async, tungstenite, MaybeTlsStream, WebSocketStream};
++
++type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
++
++async fn send(client: &mut Client, value: Frame) {
++    client
++        .send(tungstenite::Message::Binary(
++            codec::encode(&value).unwrap().into(),
++        ))
++        .await
++        .unwrap();
++}
++
++async fn receive(client: &mut Client) -> Frame {
++    let message = tokio::time::timeout(Duration::from_secs(12), client.next())
++        .await
++        .unwrap()
++        .unwrap()
++        .unwrap();
++    codec::decode(message.into_data().as_ref()).unwrap()
++}
++
++async fn open(url: &str, linker: LinkerId) -> Client {
++    let (mut client, _) = connect_async(url).await.unwrap();
++    send(
++        &mut client,
++        Frame::Hello(Hello {
++            versions: vec![PROTOCOL_VERSION],
++            session_token: None,
++        }),
++    )
++    .await;
++    let Frame::Welcome(Welcome { linker: actual, .. }) = receive(&mut client).await else {
++        panic!("expected welcome");
++    };
++    assert_eq!(actual, linker);
++    client
++}
++
++async fn join(client: &mut Client, dna_hash: DnaHash, agent: AgentPubKey) -> Frame {
++    send(
++        client,
++        Frame::Request {
++            id: 100,
++            body: Request::Join { dna_hash, agent },
++        },
++    )
++    .await;
++    receive(client).await
++}
++
++fn assert_denied(frame: Frame, requested_id: u64) {
++    assert!(
++        matches!(frame, Frame::Response { id, body: Err(ref error) } if id == requested_id && error.kind == ErrorKind::Unauthorized),
++        "{frame:?}"
++    );
++}
++
++async fn reply(client: &mut Client, id: u64, signature: Signature) {
++    send(
++        client,
++        Frame::Reply {
++            id,
++            body: Ok(Reply::NativeAdmissionSignature(signature)),
++        },
++    )
++    .await;
++}
++
++fn challenge(frame: Frame) -> (u64, NativeAdmissionChallenge) {
++    let Frame::Call {
++        id,
++        body: Call::NativeAdmission(challenge),
++    } = frame
++    else {
++        panic!("expected registration challenge: {frame:?}");
++    };
++    (id, challenge)
++}
++
++async fn request_denied(client: &mut Client, key: &SigningKey, body: Request) {
++    send(client, Frame::Request { id: 101, body }).await;
++    assert_denied(next_result(client, key).await, 101);
++}
++
++async fn next_result(client: &mut Client, key: &SigningKey) -> Frame {
++    loop {
++        match receive(client).await {
++            Frame::Call {
++                id,
++                body: Call::SignAgentInfo { agent_info },
++            } => {
++                let bytes = serde_json::to_string(&agent_info).unwrap();
++                send(
++                    client,
++                    Frame::Reply {
++                        id,
++                        body: Ok(Reply::AgentInfoSignature(Signature(
++                            key.sign(bytes.as_bytes()).to_bytes(),
++                        ))),
++                    },
++                )
++                .await;
++            }
++            response => return response,
++        }
++    }
++}
++
++#[tokio::test]
++async fn live_native_socket_scopes_admission_and_operations() {
++    let tmp = tempfile::tempdir().unwrap();
++    let linker_key = SigningKey::from_bytes(&[13; 32]);
++    let linker = LinkerId::from_signing_key(&linker_key);
++    let dna = DnaHash::from_raw_32(vec![23; 32]);
++    let other_dna = DnaHash::from_raw_32(vec![24; 32]);
++    let key = SigningKey::from_bytes(&[7; 32]);
++    let agent = AgentPubKey::from_raw_32(key.verifying_key().to_bytes().to_vec());
++    let unknown = AgentPubKey::from_raw_32(vec![19; 32]);
++    let config = Configuration {
++        admin_secret: Some("disposable-test-secret".into()),
++        session_store: SessionStoreConfig::Sqlite {
++            path: tmp.path().join("sessions.db"),
++        },
++        native_conductor: Some((dna.clone(), tmp.path().join("native"))),
++        bootstrap_url: "https://localhost:59999".into(),
++        identity: IdentityConfig {
++            key_file: tmp.path().join("linker.ed25519"),
++            private_key_base64: Some(base64::Engine::encode(
++                &base64::engine::general_purpose::STANDARD,
++                linker_key.to_bytes(),
++            )),
++        },
++        ..Default::default()
++    };
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let addr = listener.local_addr().unwrap();
++    let state = LinkerService::new(addr.ip(), addr.port(), config)
++        .await
++        .unwrap()
++        .into_test_state();
++    let auth = state.auth_store.as_ref().unwrap().clone();
++    let server =
++        tokio::spawn(async move { axum::serve(listener, create_router(state)).await.unwrap() });
++    let url = format!("ws://{addr}/conductor/v1");
++    let mut client = open(&url, linker).await;
++    assert_denied(join(&mut client, dna.clone(), unknown.clone()).await, 100);
++
++    auth.add_agent(AllowedAgent {
++        agent_pubkey: agent.clone(),
++        capabilities: [Capability::DhtRead].into(),
++        label: None,
++    })
++    .await;
++    let old_browser_token = auth.create_session(&agent).await.unwrap();
++    assert_denied(join(&mut client, dna.clone(), agent.clone()).await, 100);
++    auth.add_agent(AllowedAgent {
++        agent_pubkey: agent.clone(),
++        capabilities: [Capability::NativeConductor, Capability::DhtRead].into(),
++        label: None,
++    })
++    .await;
++    assert!(auth
++        .validate_session(old_browser_token.as_str())
++        .await
++        .is_none());
++    assert!(auth.create_session(&agent).await.is_none());
++    assert_denied(
++        join(&mut client, other_dna.clone(), agent.clone()).await,
++        100,
++    );
++
++    let (id, first) = challenge(join(&mut client, dna.clone(), agent.clone()).await);
++    reply(
++        &mut client,
++        id,
++        Signature(linker_key.sign(&first.signing_bytes()).to_bytes()),
++    )
++    .await;
++    assert_denied(receive(&mut client).await, 100);
++    let (id, second) = challenge(join(&mut client, dna.clone(), agent.clone()).await);
++    assert_ne!(first.nonce, second.nonce);
++    reply(
++        &mut client,
++        id,
++        Signature(key.sign(&first.signing_bytes()).to_bytes()),
++    )
++    .await;
++    assert_denied(receive(&mut client).await, 100);
++    let (id, third) = challenge(join(&mut client, dna.clone(), agent.clone()).await);
++    reply(
++        &mut client,
++        id,
++        Signature(key.sign(&third.signing_bytes()).to_bytes()),
++    )
++    .await;
++    assert!(matches!(
++        next_result(&mut client, &key).await,
++        Frame::Response {
++            id: 100,
++            body: Ok(Response::Done)
++        }
++    ));
++
++    request_denied(
++        &mut client,
++        &key,
++        Request::CallRemote {
++            dna_hash: dna.clone(),
++            to_agent: unknown.clone(),
++            zome_call_params_serialized: ExternIO::encode(()).unwrap(),
++            signature: Signature([0; 64]),
++        },
++    )
++    .await;
++    request_denied(
++        &mut client,
++        &key,
++        Request::SendRemoteSignal {
++            dna_hash: dna.clone(),
++            signals: vec![],
++        },
++    )
++    .await;
++    request_denied(
++        &mut client,
++        &key,
++        Request::Leave {
++            dna_hash: other_dna,
++            agent: agent.clone(),
++        },
++    )
++    .await;
++    for author in [agent.clone(), unknown] {
++        request_denied(
++            &mut client,
++            &key,
++            Request::Publish(PublishRequest {
++                dna_hash: dna.clone(),
++                basis: agent.clone().into(),
++                author,
++                ops: vec![],
++            }),
++        )
++        .await;
++    }
++    assert!(auth.remove_agent(&agent).await);
++    let closed = tokio::time::timeout(Duration::from_secs(12), async {
++        while let Some(Ok(message)) = client.next().await {
++            if message.is_close() {
++                break;
++            }
++        }
++    })
++    .await;
++    assert!(closed.is_ok());
++    let mut reopened = open(&url, linker).await;
++    assert_denied(join(&mut reopened, dna, agent).await, 100);
++    server.abort();
++}
++
++#[test]
++fn expired_registration_signature_is_rejected() {
++    let key = SigningKey::from_bytes(&[7; 32]);
++    let challenge = NativeAdmissionChallenge {
++        linker: LinkerId::from_signing_key(&key),
++        dna: DnaHash::from_raw_32(vec![23; 32]),
++        agent: AgentPubKey::from_raw_32(key.verifying_key().to_bytes().to_vec()),
++        nonce: [7; 32],
++        expires_at_ms: Timestamp::now().as_micros() / 1000 - 1,
++    };
++    let signature = Signature(key.sign(&challenge.signing_bytes()).to_bytes());
++    assert!(verify_proof(
++        &challenge,
++        &signature,
++        tokio::time::Instant::now() + HANDSHAKE_TIMEOUT
++    )
++    .is_err());
++}
+diff --git a/src/conductor_link/store.rs b/src/conductor_link/store.rs
+new file mode 100644
+index 0000000..27dda23
+--- /dev/null
++++ b/src/conductor_link/store.rs
+@@ -0,0 +1,232 @@
++//! Durable state for conductor links: accepted ops, the append-only
++//! acceptance log, and the validation-receipt inbox.
++//!
++//! A receipt is signed inside the transaction that stores the ops and is
++//! returned only after that transaction commits, so a receipt never exists
++//! for data the linker has not durably stored.
++
++use ed25519_dalek::SigningKey;
++use h2hc_protocol::*;
++use holochain_types::prelude::{AgentPubKey, DhtOpHash, DnaHash, Timestamp};
++use rusqlite::{params, Connection, OptionalExtension};
++use std::path::Path;
++use std::sync::Mutex;
++use std::time::Duration;
++
++/// An op that passed admission, ready to store.
++#[derive(Debug)]
++pub(crate) struct AdmittedOp {
++    pub hash: DhtOpHash,
++    pub bytes: Vec<u8>,
++}
++
++pub(crate) struct AcceptanceStore {
++    conn: Mutex<Connection>,
++    key: SigningKey,
++    linker: LinkerId,
++    retention: Duration,
++}
++
++fn internal(e: impl std::fmt::Display) -> ProtocolError {
++    ProtocolError::new(ErrorKind::Internal, e.to_string())
++}
++
++impl AcceptanceStore {
++    pub fn open(dir: &Path, key: SigningKey, retention: Duration) -> anyhow::Result<Self> {
++        std::fs::create_dir_all(dir)?;
++        let conn = Connection::open(dir.join("conductor-link.sqlite3"))?;
++        conn.execute_batch(
++            "PRAGMA journal_mode = WAL;
++             PRAGMA synchronous = FULL;
++             PRAGMA max_page_count = 65536;
++             CREATE TABLE IF NOT EXISTS accepted_op (
++                 op_hash BLOB PRIMARY KEY,
++                 dna BLOB NOT NULL,
++                 op BLOB NOT NULL,
++                 retain_until INTEGER NOT NULL
++             );
++             CREATE TABLE IF NOT EXISTS acceptance_log (
++                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
++                 dna BLOB NOT NULL,
++                 author BLOB NOT NULL,
++                 retain_until INTEGER NOT NULL,
++                 receipt BLOB NOT NULL
++             );
++             CREATE TABLE IF NOT EXISTS inbox (
++                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
++                 dna BLOB NOT NULL,
++                 agent BLOB NOT NULL,
++                 item BLOB NOT NULL
++             );
++             CREATE INDEX IF NOT EXISTS inbox_cell ON inbox(dna, agent, seq);",
++        )?;
++        let linker = LinkerId::from_signing_key(&key);
++        Ok(Self {
++            conn: Mutex::new(conn),
++            key,
++            linker,
++            retention,
++        })
++    }
++
++    pub fn linker(&self) -> LinkerId {
++        self.linker
++    }
++
++    pub fn retention(&self) -> Duration {
++        self.retention
++    }
++
++    /// Store the ops, append to the acceptance log and sign the receipt, all
++    /// in one transaction.
++    pub fn accept(
++        &self,
++        dna_hash: &DnaHash,
++        author: &AgentPubKey,
++        ops: &[AdmittedOp],
++    ) -> Result<AcceptanceReceipt, ProtocolError> {
++        let accepted_at = Timestamp::now();
++        let retain_until = (accepted_at + self.retention).map_err(internal)?;
++        let mut conn = self.conn.lock().unwrap();
++        let tx = conn.transaction().map_err(internal)?;
++        tx.execute(
++            "DELETE FROM accepted_op WHERE retain_until <= ?1",
++            [accepted_at.as_micros()],
++        )
++        .map_err(internal)?;
++        tx.execute(
++            "DELETE FROM acceptance_log WHERE retain_until <= ?1",
++            [accepted_at.as_micros()],
++        )
++        .map_err(internal)?;
++        for op in ops {
++            tx.execute(
++                "INSERT INTO accepted_op (op_hash, dna, op, retain_until) VALUES (?1, ?2, ?3, ?4)
++                 ON CONFLICT(op_hash) DO UPDATE SET retain_until = MAX(retain_until, excluded.retain_until)",
++                params![
++                    op.hash.get_raw_39(),
++                    dna_hash.get_raw_39(),
++                    op.bytes,
++                    retain_until.as_micros()
++                ],
++            )
++            .map_err(internal)?;
++        }
++        tx.execute(
++            "INSERT INTO acceptance_log (dna, author, retain_until, receipt) VALUES (?1, ?2, ?3, x'')",
++            params![dna_hash.get_raw_39(), author.get_raw_39(), retain_until.as_micros()],
++        )
++        .map_err(internal)?;
++        let seq = tx.last_insert_rowid() as u64;
++        let receipt = AcceptanceReceipt::sign(
++            &AcceptanceBody {
++                protocol_version: PROTOCOL_VERSION,
++                linker: self.linker,
++                dna_hash: dna_hash.clone(),
++                author: author.clone(),
++                op_hashes: ops.iter().map(|op| op.hash.clone()).collect(),
++                seq,
++                accepted_at,
++                retain_until,
++            },
++            &self.key,
++        )?;
++        let encoded = rmp_serde::to_vec_named(&receipt).map_err(internal)?;
++        tx.execute(
++            "UPDATE acceptance_log SET receipt = ?1 WHERE seq = ?2",
++            params![encoded, seq as i64],
++        )
++        .map_err(internal)?;
++        tx.commit().map_err(internal)?;
++        Ok(receipt)
++    }
++
++    /// Ops still within their retention period, with how long is left.
++    pub fn retained_ops(&self, dna: &DnaHash) -> anyhow::Result<Vec<(Vec<u8>, Duration)>> {
++        let now = Timestamp::now().as_micros();
++        let conn = self.conn.lock().unwrap();
++        let mut stmt = conn.prepare(
++            "SELECT op, retain_until FROM accepted_op WHERE retain_until > ?1 AND dna = ?2",
++        )?;
++        let rows = stmt.query_map(params![now, dna.get_raw_39()], |row| {
++            let until: i64 = row.get(1)?;
++            Ok((
++                row.get::<_, Vec<u8>>(0)?,
++                Duration::from_micros((until - now) as u64),
++            ))
++        })?;
++        Ok(rows.collect::<Result<_, _>>()?)
++    }
++
++    /// Queue a validation receipt. Only one outstanding item is sent at a time.
++    pub fn inbox_push(
++        &self,
++        dna: &DnaHash,
++        agent: &AgentPubKey,
++        item: &InboxItem,
++    ) -> Result<bool, ProtocolError> {
++        let bytes = rmp_serde::to_vec_named(item).map_err(internal)?;
++        if bytes.len() > 1024 * 1024 {
++            return Err(ProtocolError::malformed(
++                "validation receipt bundle exceeds size limit",
++            ));
++        }
++        let conn = self.conn.lock().unwrap();
++        let count: usize = conn
++            .query_row(
++                "SELECT COUNT(*) FROM inbox WHERE dna = ?1 AND agent = ?2",
++                params![dna.get_raw_39(), agent.get_raw_39()],
++                |row| row.get(0),
++            )
++            .map_err(internal)?;
++        if count >= 128 {
++            return Err(ProtocolError::new(
++                ErrorKind::QuotaExceeded,
++                "native receipt inbox is full",
++            ));
++        }
++        conn.execute(
++            "INSERT INTO inbox (dna, agent, item) VALUES (?1, ?2, ?3)",
++            params![dna.get_raw_39(), agent.get_raw_39(), bytes],
++        )
++        .map_err(internal)?;
++        Ok(count == 0)
++    }
++
++    pub fn inbox_for(
++        &self,
++        dna: &DnaHash,
++        agent: &AgentPubKey,
++    ) -> Result<Option<(u64, InboxItem)>, ProtocolError> {
++        let conn = self.conn.lock().unwrap();
++        let row: Option<(i64, Vec<u8>)> = conn
++            .query_row(
++                "SELECT seq, item FROM inbox WHERE dna = ?1 AND agent = ?2 ORDER BY seq LIMIT 1",
++                params![dna.get_raw_39(), agent.get_raw_39()],
++                |row| Ok((row.get(0)?, row.get(1)?)),
++            )
++            .optional()
++            .map_err(internal)?;
++        row.map(|(seq, item)| {
++            rmp_serde::from_slice(&item)
++                .map(|item| (seq as u64, item))
++                .map_err(internal)
++        })
++        .transpose()
++    }
++
++    pub fn inbox_ack_for(
++        &self,
++        dna: &DnaHash,
++        agent: &AgentPubKey,
++        seq: u64,
++    ) -> Result<bool, ProtocolError> {
++        let Ok(seq) = i64::try_from(seq) else {
++            return Ok(false);
++        };
++        self.conn.lock().unwrap().execute(
++            "DELETE FROM inbox WHERE seq = ?1 AND seq = (SELECT MIN(seq) FROM inbox WHERE dna = ?2 AND agent = ?3)",
++            params![seq, dna.get_raw_39(), agent.get_raw_39()],
++        ).map(|removed| removed == 1).map_err(internal)
++    }
++}
+diff --git a/src/config.rs b/src/config.rs
+index 18e5c46..0cf405c 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -155,6 +155,7 @@ pub struct Configuration {
+     /// an operator-facing kill switch for that code path in case it needs to
+     /// be turned off in the field without a rebuild.
+     pub local_authority_fallback_enabled: bool,
++    pub native_conductor: Option<(holo_hash::DnaHash, std::path::PathBuf)>,
+ }
+ 
+ impl Default for Configuration {
+@@ -174,6 +175,7 @@ impl Default for Configuration {
+             identity: IdentityConfig::default(),
+             registration: None,
+             local_authority_fallback_enabled: false,
++            native_conductor: None,
+         }
+     }
+ }
+@@ -324,6 +326,17 @@ impl Configuration {
+         }
+ 
+         // Session store backend
++        let native_dna = std::env::var("H2HC_LINKER_NATIVE_DNA").ok();
++        let native_data = std::env::var_os("H2HC_LINKER_NATIVE_DATA_DIR");
++        config.native_conductor = match (native_dna, native_data) {
++            (None, None) => None,
++            (Some(dna), Some(directory)) if !directory.is_empty() => Some((
++                holo_hash::DnaHash::try_from(dna.as_str())?,
++                directory.into(),
++            )),
++            _ => anyhow::bail!("Set both H2HC_LINKER_NATIVE_DNA and H2HC_LINKER_NATIVE_DATA_DIR"),
++        };
++
+         if let Ok(val) = std::env::var("H2HC_LINKER_SESSION_STORE") {
+             match val.as_str() {
+                 "" | "memory" => {} // default
+diff --git a/src/dht_query.rs b/src/dht_query.rs
+index cda80ce..45d5cc1 100644
+--- a/src/dht_query.rs
++++ b/src/dht_query.rs
+@@ -44,6 +44,8 @@ use tracing::{debug, info, warn};
+ use crate::error::{LinkerError, LinkerResult};
+ use crate::gateway_kitsune::GatewayKitsune;
+ 
++mod sourced;
++
+ /// Number of peers to query in parallel (same as holochain_p2p)
+ const PARALLEL_GET_AGENTS_COUNT: usize = 3;
+ 
+diff --git a/src/dht_query/sourced.rs b/src/dht_query/sourced.rs
+new file mode 100644
+index 0000000..e83846a
+--- /dev/null
++++ b/src/dht_query/sourced.rs
+@@ -0,0 +1,289 @@
++//! Queries for the conductor-facing protocol: the same per-peer requests as
++//! the REST routes, but each answer is returned unflattened and labelled with
++//! the authority that gave it. Publish-buffer data is only used when no
++//! authority has the data, and is labelled as such.
++
++use super::*;
++use h2hc_protocol::{ActivityOptions, DataSource, ErrorKind, ProtocolError, QueryOptions, Sourced};
++use holochain_types::prelude::{AnyDhtHash, ChainQueryFilter};
++use std::future::Future;
++
++fn internal(e: impl std::fmt::Display) -> ProtocolError {
++    ProtocolError::new(ErrorKind::Internal, e.to_string())
++}
++
++fn remote_options(o: &ActivityOptions) -> GetActivityOptions {
++    GetActivityOptions {
++        include_valid_activity: o.include_valid_activity,
++        include_rejected_activity: o.include_rejected_activity,
++        include_warrants: o.include_warrants,
++        include_full_records: o.include_full_records,
++    }
++}
++
++/// Ask up to `count` peers in parallel. With `race`, return the first
++/// non-empty answer; otherwise every answer, each labelled with its peer.
++async fn fan_out<T, F, Fut>(
++    peers: Vec<(AgentPubKey, Url)>,
++    count: usize,
++    race: bool,
++    is_empty: impl Fn(&T) -> bool,
++    send: F,
++) -> Vec<Sourced<T>>
++where
++    T: Send + 'static,
++    F: Fn(AgentPubKey, Url) -> Fut,
++    Fut: Future<Output = LinkerResult<Option<T>>> + Send + 'static,
++{
++    let mut set = tokio::task::JoinSet::new();
++    for (agent, url) in peers.into_iter().take(count.max(1)) {
++        let request = send(agent.clone(), url);
++        set.spawn(async move { (agent, request.await) });
++    }
++    let mut out = Vec::new();
++    while let Some(joined) = set.join_next().await {
++        let Ok((responder, Ok(Some(data)))) = joined else {
++            continue;
++        };
++        let answer = Sourced {
++            source: DataSource::Authority { responder },
++            data,
++        };
++        if race && !is_empty(&answer.data) {
++            set.abort_all();
++            return vec![answer];
++        }
++        out.push(answer);
++    }
++    out
++}
++
++impl DhtQuery {
++    fn query_timeout(&self, options: &QueryOptions) -> Duration {
++        options
++            .timeout_ms
++            .map(Duration::from_millis)
++            .unwrap_or(self.timeout)
++    }
++
++    async fn space_and_peers(
++        &self,
++        dna_hash: &DnaHash,
++        loc: u32,
++    ) -> Result<(DynSpace, Vec<(AgentPubKey, Url)>), ProtocolError> {
++        let space = self
++            .gateway_kitsune
++            .get_or_create_space(dna_hash)
++            .await
++            .map_err(internal)?;
++        let peers = self
++            .get_peers_for_location(&space, loc)
++            .await
++            .map_err(internal)?;
++        Ok((space, peers))
++    }
++
++    pub async fn sourced_get(
++        &self,
++        dna_hash: &DnaHash,
++        hash: AnyDhtHash,
++        options: &QueryOptions,
++    ) -> Result<Vec<Sourced<WireOps>>, ProtocolError> {
++        let loc = hash.get_loc();
++        let (space, peers) = self.space_and_peers(dna_hash, loc).await?;
++        let no_peers = peers.is_empty();
++        let (pending, timeout) = (self.pending.clone(), self.query_timeout(options));
++        let mut out = fan_out(
++            peers,
++            options.remote_agent_count as usize,
++            options.as_race,
++            is_wire_ops_empty,
++            |agent, url| {
++                Self::send_get_request(
++                    space.clone(),
++                    agent,
++                    url,
++                    hash.clone(),
++                    pending.clone(),
++                    timeout,
++                )
++            },
++        )
++        .await;
++        if out.iter().all(|a| is_wire_ops_empty(&a.data)) {
++            if let Some(local) = self.local_get_logged(&hash).await {
++                out = vec![Sourced {
++                    source: DataSource::LinkerBuffer,
++                    data: local,
++                }];
++            }
++        }
++        if out.is_empty() && no_peers {
++            return Err(ProtocolError::new(
++                ErrorKind::NoPeers { loc },
++                "no authorities known",
++            ));
++        }
++        Ok(out)
++    }
++
++    pub async fn sourced_get_links(
++        &self,
++        dna_hash: &DnaHash,
++        key: WireLinkKey,
++        options: &QueryOptions,
++    ) -> Result<Vec<Sourced<WireLinkOps>>, ProtocolError> {
++        let loc = key.base.get_loc();
++        let (space, peers) = self.space_and_peers(dna_hash, loc).await?;
++        let no_peers = peers.is_empty();
++        let (pending, timeout) = (self.pending.clone(), self.query_timeout(options));
++        let is_empty = |ops: &WireLinkOps| ops.creates.is_empty() && ops.deletes.is_empty();
++        let mut out = fan_out(
++            peers,
++            options.remote_agent_count as usize,
++            options.as_race,
++            is_empty,
++            |agent, url| {
++                Self::send_get_links_request(
++                    space.clone(),
++                    agent,
++                    url,
++                    key.clone(),
++                    pending.clone(),
++                    timeout,
++                )
++            },
++        )
++        .await;
++        if out.iter().all(|a| is_empty(&a.data)) {
++            if let Some(local) = self.local_get_links_logged(&key).await {
++                out = vec![Sourced {
++                    source: DataSource::LinkerBuffer,
++                    data: local,
++                }];
++            }
++        }
++        if out.is_empty() && no_peers {
++            return Err(ProtocolError::new(
++                ErrorKind::NoPeers { loc },
++                "no authorities known",
++            ));
++        }
++        Ok(out)
++    }
++
++    pub async fn sourced_count_links(
++        &self,
++        dna_hash: &DnaHash,
++        query: WireLinkQuery,
++        options: &QueryOptions,
++    ) -> Result<Vec<Sourced<CountLinksResponse>>, ProtocolError> {
++        let loc = query.base.get_loc();
++        let (space, peers) = self.space_and_peers(dna_hash, loc).await?;
++        if peers.is_empty() {
++            return Err(ProtocolError::new(
++                ErrorKind::NoPeers { loc },
++                "no authorities known",
++            ));
++        }
++        let (pending, timeout) = (self.pending.clone(), self.query_timeout(options));
++        Ok(fan_out(
++            peers,
++            options.remote_agent_count as usize,
++            options.as_race,
++            |_| false,
++            |agent, url| {
++                Self::send_count_links_request(
++                    space.clone(),
++                    agent,
++                    url,
++                    query.clone(),
++                    pending.clone(),
++                    timeout,
++                )
++            },
++        )
++        .await)
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub async fn sourced_agent_activity(
++        &self,
++        dna_hash: &DnaHash,
++        agent: AgentPubKey,
++        filter: ChainQueryFilter,
++        activity: &ActivityOptions,
++        count: usize,
++        race: bool,
++        timeout: Duration,
++    ) -> Result<Vec<Sourced<AgentActivityResponse>>, ProtocolError> {
++        let loc = agent.get_loc();
++        let (space, peers) = self.space_and_peers(dna_hash, loc).await?;
++        if peers.is_empty() {
++            return Err(ProtocolError::new(
++                ErrorKind::NoPeers { loc },
++                "no authorities known",
++            ));
++        }
++        let (pending, options) = (self.pending.clone(), remote_options(activity));
++        Ok(fan_out(
++            peers,
++            count,
++            race,
++            |_| false,
++            |to_agent, url| {
++                Self::send_get_agent_activity_request(
++                    space.clone(),
++                    to_agent,
++                    url,
++                    agent.clone(),
++                    filter.clone(),
++                    options.clone(),
++                    pending.clone(),
++                    timeout,
++                )
++            },
++        )
++        .await)
++    }
++
++    pub async fn sourced_must_get_agent_activity(
++        &self,
++        dna_hash: &DnaHash,
++        author: AgentPubKey,
++        filter: ChainFilter,
++        options: &QueryOptions,
++    ) -> Result<Vec<Sourced<MustGetAgentActivityResponse>>, ProtocolError> {
++        let loc = author.get_loc();
++        let (space, peers) = self.space_and_peers(dna_hash, loc).await?;
++        if peers.is_empty() {
++            return Err(ProtocolError::new(
++                ErrorKind::NoPeers { loc },
++                "no authorities known",
++            ));
++        }
++        let (pending, timeout) = (self.pending.clone(), self.query_timeout(options));
++        Ok(fan_out(
++            peers,
++            options.remote_agent_count as usize,
++            options.as_race,
++            |_| false,
++            |to_agent, url| {
++                Self::send_must_get_agent_activity_request(
++                    space.clone(),
++                    to_agent,
++                    url,
++                    author.clone(),
++                    filter.clone(),
++                    pending.clone(),
++                    timeout,
++                )
++            },
++        )
++        .await)
++    }
++
++    pub(crate) fn default_timeout(&self) -> Duration {
++        self.timeout
++    }
++}
+diff --git a/src/gateway_kitsune.rs b/src/gateway_kitsune.rs
+index 0bae42c..6f6b531 100644
+--- a/src/gateway_kitsune.rs
++++ b/src/gateway_kitsune.rs
+@@ -25,8 +25,9 @@
+ //! ```
+ 
+ use crate::agent_proxy::AgentProxyManager;
++use crate::conductor_link::ConductorLinks;
+ use crate::dht_query::PendingDhtResponses;
+-use crate::proxy_agent::ProxyAgent;
++use crate::proxy_agent::{AgentSigner, ProxyAgent};
+ use crate::routes::websocket::ServerMessage;
+ use crate::wire_preflight::{BootstrapWrapperFactory, PreflightCache, WirePreflightMessage};
+ use base64::Engine;
+@@ -53,8 +54,14 @@ pub struct KitsuneProxy {
+     pending_dht_responses: PendingDhtResponses,
+     /// Cached preflight data updated by bootstrap wrapper when agents are published
+     preflight_cache: PreflightCache,
++    /// Handles traffic for agents served over the conductor-facing protocol.
++    conductor_links: ConductorLinksSlot,
+ }
+ 
++/// Set once the linker has built its conductor links, which need the
++/// Kitsune2 instance this handler is created for.
++pub(crate) type ConductorLinksSlot = Arc<std::sync::OnceLock<ConductorLinks>>;
++
+ impl KitsuneProxy {
+     /// Create a new KitsuneProxy with the given agent proxy manager.
+     #[cfg(test)]
+@@ -63,6 +70,7 @@ impl KitsuneProxy {
+             agent_proxy,
+             pending_dht_responses: PendingDhtResponses::new(),
+             preflight_cache: PreflightCache::new(),
++            conductor_links: Default::default(),
+         }
+     }
+ 
+@@ -78,9 +86,16 @@ impl KitsuneProxy {
+             agent_proxy,
+             pending_dht_responses,
+             preflight_cache: PreflightCache::new(),
++            conductor_links: Default::default(),
+         }
+     }
+ 
++    /// Route traffic for conductor-linked agents to `slot` once it is set.
++    pub(crate) fn with_conductor_links(mut self, slot: ConductorLinksSlot) -> Self {
++        self.conductor_links = slot;
++        self
++    }
++
+     /// Get the preflight cache (for sharing with BootstrapWrapperFactory).
+     pub fn preflight_cache(&self) -> &PreflightCache {
+         &self.preflight_cache
+@@ -95,12 +110,14 @@ impl KitsuneHandler for KitsuneProxy {
+     ) -> BoxFut<'_, K2Result<DynSpaceHandler>> {
+         let agent_proxy = self.agent_proxy.clone();
+         let pending_dht_responses = self.pending_dht_responses.clone();
++        let conductor_links = self.conductor_links.clone();
+         Box::pin(async move {
+             info!(?space_id, "Creating proxy space handler");
+             let handler: DynSpaceHandler = Arc::new(ProxySpaceHandler {
+                 space_id,
+                 agent_proxy,
+                 pending_dht_responses,
++                conductor_links,
+             });
+             Ok(handler)
+         })
+@@ -175,6 +192,7 @@ struct ProxySpaceHandler {
+     agent_proxy: AgentProxyManager,
+     /// Shared pending DHT responses for routing responses to DhtQuery requests
+     pending_dht_responses: PendingDhtResponses,
++    conductor_links: ConductorLinksSlot,
+ }
+ 
+ impl SpaceHandler for ProxySpaceHandler {
+@@ -236,6 +254,14 @@ impl SpaceHandler for ProxySpaceHandler {
+ 
+ impl ProxySpaceHandler {
+     fn handle_wire_message(&self, msg: WireMessage, from_peer: &Url) {
++        if let Some(links) = self.conductor_links.get() {
++            let dna_hash = DnaHash::from_k2_space(&self.space_id);
++            if links.claims(&dna_hash, &msg) {
++                let (links, from_peer) = (links.clone(), from_peer.clone());
++                tokio::spawn(async move { links.on_incoming(dna_hash, from_peer, msg).await });
++                return;
++            }
++        }
+         match msg {
+             WireMessage::RemoteSignalEvt { to_agent, .. } => {
+                 // P0: fail closed. Forwarding the unsigned payload would make
+@@ -456,6 +482,7 @@ pub struct GatewayKitsune {
+     /// Registered agents by (DnaHash, AgentPubKey).
+     /// Value is the ProxyAgent for potential future use.
+     agents: AgentMap,
++    registration_gate: Arc<tokio::sync::Mutex<()>>,
+ }
+ 
+ impl std::fmt::Debug for GatewayKitsune {
+@@ -475,6 +502,7 @@ impl GatewayKitsune {
+             agent_proxy,
+             spaces: Arc::new(RwLock::new(HashMap::new())),
+             agents: Arc::new(RwLock::new(HashMap::new())),
++            registration_gate: Default::default(),
+         }
+     }
+ 
+@@ -521,12 +549,31 @@ impl GatewayKitsune {
+         dna_hash: &DnaHash,
+         agent_pubkey: &AgentPubKey,
+     ) -> Result<(), String> {
++        self.agent_join_with_signer(
++            dna_hash,
++            agent_pubkey,
++            AgentSigner::Browser(self.agent_proxy.clone()),
++        )
++        .await
++    }
++
++    /// Join an agent whose agent infos are signed by `signer`.
++    pub(crate) async fn agent_join_with_signer(
++        &self,
++        dna_hash: &DnaHash,
++        agent_pubkey: &AgentPubKey,
++        signer: AgentSigner,
++    ) -> Result<(), String> {
++        let _guard = self.registration_gate.lock().await;
+         let key = (dna_hash.clone(), agent_pubkey.clone());
+ 
+         // Check if already registered
+         {
+             let agents = self.agents.read().await;
+-            if agents.contains_key(&key) {
++            if let Some(existing) = agents.get(&key) {
++                if existing.is_native() != signer.is_native() {
++                    return Err("agent already registered by another transport".into());
++                }
+                 debug!(
+                     dna = %dna_hash,
+                     agent = %agent_pubkey,
+@@ -539,11 +586,8 @@ impl GatewayKitsune {
+         // Get or create space
+         let space = self.get_or_create_space(dna_hash).await?;
+ 
+-        // Create proxy agent with access to agent_proxy for remote signing
+-        let proxy_agent = Arc::new(ProxyAgent::new(
+-            agent_pubkey.clone(),
+-            self.agent_proxy.clone(),
+-        ));
++        // Create proxy agent that asks `signer` to sign its agent infos
++        let proxy_agent = Arc::new(ProxyAgent::with_signer(agent_pubkey.clone(), signer));
+ 
+         // Join space
+         space
+@@ -560,7 +604,7 @@ impl GatewayKitsune {
+         info!(
+             dna = %dna_hash,
+             agent = %agent_pubkey,
+-            "Browser agent joined kitsune2 space"
++            "Proxy agent joined kitsune2 space"
+         );
+         Ok(())
+     }
+@@ -575,11 +619,26 @@ impl GatewayKitsune {
+     /// * `dna_hash` - The DNA hash (proper Holochain type)
+     /// * `agent_pubkey` - The agent public key (proper Holochain type)
+     pub async fn agent_leave(&self, dna_hash: &DnaHash, agent_pubkey: &AgentPubKey) {
++        self.leave_if_owner(dna_hash, agent_pubkey, false).await;
++    }
++
++    pub(crate) async fn native_agent_leave(&self, dna_hash: &DnaHash, agent_pubkey: &AgentPubKey) {
++        self.leave_if_owner(dna_hash, agent_pubkey, true).await;
++    }
++
++    async fn leave_if_owner(&self, dna_hash: &DnaHash, agent_pubkey: &AgentPubKey, native: bool) {
++        let _guard = self.registration_gate.lock().await;
+         let key = (dna_hash.clone(), agent_pubkey.clone());
+ 
+         // Remove from tracking
+         let proxy_agent = {
+             let mut agents = self.agents.write().await;
++            if !agents
++                .get(&key)
++                .is_some_and(|agent| agent.is_native() == native)
++            {
++                return;
++            }
+             agents.remove(&key)
+         };
+ 
+@@ -608,7 +667,7 @@ impl GatewayKitsune {
+             info!(
+                 dna = %dna_hash,
+                 agent = %agent_pubkey,
+-                "Browser agent left kitsune2 space"
++                "Proxy agent left kitsune2 space"
+             );
+         }
+ 
+@@ -767,8 +826,11 @@ impl GatewayKitsune {
+ 
+             // Create wire message
+             let extern_io = ExternIO(signal.zome_call_params);
+-            let signature = Signature::try_from(signal.signature.as_slice())
+-                .unwrap_or_else(|_| Signature::from([0u8; 64]));
++            let Ok(signature) = Signature::try_from(signal.signature.as_slice()) else {
++                warn!(%target_agent, "Dropping signal with an invalid signature");
++                fail_count += 1;
++                continue;
++            };
+             let wire_msg =
+                 WireMessage::remote_signal_evt(target_agent.clone(), extern_io, signature);
+ 
+@@ -821,6 +883,30 @@ impl GatewayKitsune {
+         dna_hash: &DnaHash,
+         op_ids: Vec<kitsune2_api::OpId>,
+         basis_loc: u32,
++    ) -> Result<usize, String> {
++        self.publish_ops_with_metadata(dna_hash, op_ids, basis_loc, None)
++            .await
++    }
++
++    /// Publish ops and ask authorities for validation receipts. Holochain
++    /// only sends receipts for ops published with bit 0 of the Kitsune2
++    /// publish metadata set (`holochain_p2p::publish_metadata`).
++    pub(crate) async fn publish_ops_requesting_receipts(
++        &self,
++        dna_hash: &DnaHash,
++        op_ids: Vec<kitsune2_api::OpId>,
++        basis_loc: u32,
++    ) -> Result<usize, String> {
++        self.publish_ops_with_metadata(dna_hash, op_ids, basis_loc, Some(Bytes::from_static(&[1])))
++            .await
++    }
++
++    async fn publish_ops_with_metadata(
++        &self,
++        dna_hash: &DnaHash,
++        op_ids: Vec<kitsune2_api::OpId>,
++        basis_loc: u32,
++        metadata: Option<Bytes>,
+     ) -> Result<usize, String> {
+         use kitsune2_core::get_responsive_remote_agents_near_location;
+ 
+@@ -917,7 +1003,7 @@ impl GatewayKitsune {
+             .cloned()
+             .map(|op_id| PublishOp {
+                 op_id,
+-                metadata: None,
++                metadata: metadata.clone(),
+             })
+             .collect();
+         let mut success_count = 0;
+@@ -976,6 +1062,7 @@ mod tests {
+             space_id: dna.to_k2_space(),
+             agent_proxy,
+             pending_dht_responses: PendingDhtResponses::new(),
++            conductor_links: Default::default(),
+         };
+         assert!(format!("{handler:?}").contains("ProxySpaceHandler"));
+     }
+@@ -1024,6 +1111,7 @@ mod tests {
+             space_id: dna.to_k2_space(),
+             agent_proxy,
+             pending_dht_responses: PendingDhtResponses::new(),
++            conductor_links: Default::default(),
+         };
+ 
+         // Create a RemoteSignalEvt
+@@ -1069,6 +1157,7 @@ mod tests {
+             space_id: space_id.clone(),
+             agent_proxy: agent_proxy.clone(),
+             pending_dht_responses: PendingDhtResponses::new(),
++            conductor_links: Default::default(),
+         };
+ 
+         // Create a RemoteSignalEvt
+@@ -1104,6 +1193,7 @@ mod tests {
+             space_id: dna.to_k2_space(),
+             agent_proxy: agent_proxy.clone(),
+             pending_dht_responses: PendingDhtResponses::new(),
++            conductor_links: Default::default(),
+         };
+ 
+         // Create a RemoteSignalEvt for an unregistered agent
+@@ -1139,6 +1229,7 @@ mod tests {
+             space_id: dna.to_k2_space(),
+             agent_proxy,
+             pending_dht_responses: pending.clone(),
++            conductor_links: Default::default(),
+         };
+ 
+         // Register a pending request with a known msg_id
+@@ -1187,6 +1278,7 @@ mod tests {
+             space_id: dna.to_k2_space(),
+             agent_proxy,
+             pending_dht_responses: pending.clone(),
++            conductor_links: Default::default(),
+         };
+ 
+         let msg_id = 223;
+@@ -1226,6 +1318,7 @@ mod tests {
+             space_id: dna.to_k2_space(),
+             agent_proxy,
+             pending_dht_responses: pending.clone(),
++            conductor_links: Default::default(),
+         };
+ 
+         let msg_id = 55;
+@@ -1264,6 +1357,7 @@ mod tests {
+             space_id: dna.to_k2_space(),
+             agent_proxy,
+             pending_dht_responses: pending,
++            conductor_links: Default::default(),
+         };
+ 
+         // Send a GetRes with no matching pending request
+diff --git a/src/lib.rs b/src/lib.rs
+index ec9e0ca..5d29635 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -19,6 +19,7 @@
+ pub(crate) mod agent_proxy;
+ pub mod auth;
+ pub mod conductor;
++pub(crate) mod conductor_link;
+ mod config;
+ pub(crate) mod dht_query;
+ mod error;
+diff --git a/src/proxy_agent.rs b/src/proxy_agent.rs
+index fe2e495..b9bf314 100644
+--- a/src/proxy_agent.rs
++++ b/src/proxy_agent.rs
+@@ -25,6 +25,21 @@ use kitsune2_api::{AgentId, AgentInfo, BoxFut, DhtArc, K2Error, K2Result, LocalA
+ use std::sync::{Arc, Mutex};
+ use tracing::{debug, warn};
+ 
++/// Who holds the private key a proxy agent's agent infos are signed with.
++#[derive(Clone)]
++pub(crate) enum AgentSigner {
++    /// A browser extension, over the browser WebSocket API.
++    Browser(AgentProxyManager),
++    /// A Holochain conductor, over the conductor-facing protocol.
++    Conductor(crate::conductor_link::ConductorLinks),
++}
++
++impl AgentSigner {
++    pub(crate) fn is_native(&self) -> bool {
++        matches!(self, Self::Conductor(_))
++    }
++}
++
+ /// Inner mutable state for ProxyAgent.
+ struct ProxyAgentInner {
+     /// Callback registered by kitsune2 for state changes.
+@@ -50,8 +65,8 @@ pub struct ProxyAgent {
+     agent_id: AgentId,
+     /// The agent's public key (Holochain type for type-safe lookups).
+     agent_pubkey: AgentPubKey,
+-    /// Reference to the agent proxy manager for remote signing.
+-    agent_proxy: AgentProxyManager,
++    /// Where signing requests go.
++    signer: AgentSigner,
+     /// Mutable state.
+     inner: Mutex<ProxyAgentInner>,
+ }
+@@ -66,16 +81,26 @@ impl std::fmt::Debug for ProxyAgent {
+ }
+ 
+ impl ProxyAgent {
++    pub(crate) fn is_native(&self) -> bool {
++        self.signer.is_native()
++    }
++
+     /// Create a new ProxyAgent with the given agent public key.
+     ///
+     /// Uses the proper Holochain AgentPubKey type for type-safe registration lookups.
++    #[cfg(test)]
+     pub fn new(agent_pubkey: AgentPubKey, agent_proxy: AgentProxyManager) -> Self {
++        Self::with_signer(agent_pubkey, AgentSigner::Browser(agent_proxy))
++    }
++
++    /// Create a ProxyAgent whose agent infos are signed by `signer`.
++    pub(crate) fn with_signer(agent_pubkey: AgentPubKey, signer: AgentSigner) -> Self {
+         // Convert to kitsune2 AgentId using the 32-byte key
+         let agent_id = AgentId::from(Bytes::copy_from_slice(agent_pubkey.get_raw_32()));
+         Self {
+             agent_id,
+             agent_pubkey,
+-            agent_proxy,
++            signer,
+             inner: Mutex::new(ProxyAgentInner {
+                 cb: None,
+                 cur_arc: DhtArc::Empty,
+@@ -95,20 +120,27 @@ impl Signer for ProxyAgent {
+         // Send structured agent info so the browser can validate and
+         // construct the canonical JSON to sign (transparent signing protocol).
+         // The browser will sign with its local Lair keystore and return the signature.
+-        let agent_proxy = self.agent_proxy.clone();
++        let signer = self.signer.clone();
+         let agent_pubkey = self.agent_pubkey.clone();
+         let agent_info = agent_info.clone();
+ 
+         Box::pin(async move {
+             debug!(
+                 agent = %agent_pubkey,
+-                "Requesting remote agent info signature from browser"
++                "Requesting remote agent info signature"
+             );
+ 
+-            match agent_proxy
+-                .request_agent_info_signature(&agent_pubkey, &agent_info)
+-                .await
+-            {
++            let result = match signer {
++                AgentSigner::Browser(agent_proxy) => agent_proxy
++                    .request_agent_info_signature(&agent_pubkey, &agent_info)
++                    .await
++                    .map_err(|e| e.to_string()),
++                AgentSigner::Conductor(links) => links
++                    .sign_agent_info(&agent_pubkey, &agent_info)
++                    .await
++                    .map_err(|e| e.to_string()),
++            };
++            match result {
+                 Ok(signature) => {
+                     debug!(
+                         agent = %agent_pubkey,
+diff --git a/src/router.rs b/src/router.rs
+index 4a3c786..2273ef4 100644
+--- a/src/router.rs
++++ b/src/router.rs
+@@ -118,7 +118,12 @@ fn create_authenticated_router(app_state: AppState, cors: CorsLayer, body_limit:
+             require_admin_secret,
+         ));
+ 
+-    Router::new()
++    let native = if app_state.conductor_links.is_some() {
++        Router::new().route("/conductor/v1", get(crate::conductor_link::conductor_ws_handler))
++    } else {
++        Router::new()
++    };
++    native
+         // Always open
+         .route("/health", get(health_check))
+         .route("/ws", get(ws_handler))
+@@ -161,6 +166,7 @@ mod security_tests {
+             temp_op_store: None,
+             dht_query: None,
+             auth_store: authenticated.then(AuthStore::new),
++            conductor_links: None,
+         }
+     }
+ 
+diff --git a/src/routes/private_role.rs b/src/routes/private_role.rs
+index 93ae6c8..2fe9cca 100644
+--- a/src/routes/private_role.rs
++++ b/src/routes/private_role.rs
+@@ -526,6 +526,7 @@ mod tests {
+             temp_op_store: None,
+             dht_query: None,
+             auth_store: Some(auth.clone()),
++            conductor_links: None,
+         };
+         let now = now_ms().unwrap();
+         let env = RoleEnvelope {
+diff --git a/src/routes/publish.rs b/src/routes/publish.rs
+index 9b19d2b..b23d03f 100644
+--- a/src/routes/publish.rs
++++ b/src/routes/publish.rs
+@@ -495,6 +495,7 @@ mod action_signature_security_tests {
+             temp_op_store: Some(temp_store.clone()),
+             dht_query: None,
+             auth_store: None,
++            conductor_links: None,
+         };
+         let real_sig = signed.signature().0.to_vec();
+         let attacker = SigningKey::from_bytes(&[24u8; 32]);
+diff --git a/src/routes/websocket.rs b/src/routes/websocket.rs
+index ce98cc9..7f5981e 100644
+--- a/src/routes/websocket.rs
++++ b/src/routes/websocket.rs
+@@ -590,6 +590,17 @@ async fn handle_client_message(
+                 });
+             }
+ 
++            if let Some(auth) = &app_state.auth_store {
++                // Dedicated native identities are excluded even when an older
++                // browser socket was authenticated before an admission change.
++                if !matches!(&state.session_token, Some(token) if auth.validate_session(token).await.is_some())
++                {
++                    return Some(ServerMessage::Error {
++                        message: "Browser session unavailable".into(),
++                    });
++                }
++            }
++
+             // Check if already registered locally
+             let key = (dna.clone(), agent.clone());
+             if !state.registrations.contains(&key) {
+@@ -1034,6 +1045,7 @@ mod tests {
+             temp_op_store: None,
+             dht_query: None,
+             auth_store: Some(AuthStore::new()),
++            conductor_links: None,
+         }
+     }
+ 
+diff --git a/src/service.rs b/src/service.rs
+index 9c95588..bc9252f 100644
+--- a/src/service.rs
++++ b/src/service.rs
+@@ -7,7 +7,8 @@ use tokio::net::TcpListener;
+ use crate::agent_proxy::AgentProxyManager;
+ use crate::auth::AuthStore;
+ use crate::conductor::{AdminConn, AppConn};
+-use crate::config::Configuration;
++use crate::conductor_link::{store::AcceptanceStore, ConductorLinks};
++use crate::config::{Configuration, SessionStoreConfig};
+ use crate::dht_query::{DhtQuery, PendingDhtResponses};
+ use crate::error::{LinkerError, LinkerResult};
+ use crate::gateway_kitsune::{GatewayKitsune, KitsuneProxy, KitsuneProxyBuilder};
+@@ -36,6 +37,7 @@ pub struct AppState {
+     pub dht_query: Option<DhtQuery>,
+     /// Auth store (if auth enabled via H2HC_LINKER_ADMIN_SECRET)
+     pub auth_store: Option<AuthStore>,
++    pub(crate) conductor_links: Option<ConductorLinks>,
+ }
+ 
+ /// The main h2hc-linker service
+@@ -73,6 +75,7 @@ impl LinkerService {
+         let pending_dht_responses = PendingDhtResponses::new();
+ 
+         // Create Kitsune2 instance (always enabled - bootstrap_url is required)
++        let conductor_links_slot: crate::gateway_kitsune::ConductorLinksSlot = Default::default();
+         let (kitsune, gateway_kitsune, temp_op_store, dht_query) = if config.kitsune_enabled() {
+             tracing::info!("Initializing Kitsune2 instance with agent registration support and direct DHT queries");
+ 
+@@ -84,7 +87,8 @@ impl LinkerService {
+             let kitsune_proxy = KitsuneProxy::with_pending_responses(
+                 agent_proxy.clone(),
+                 pending_dht_responses.clone(),
+-            );
++            )
++            .with_conductor_links(conductor_links_slot.clone());
+ 
+             let mut builder =
+                 KitsuneProxyBuilder::new(kitsune_proxy).with_op_store(op_store_factory.into_dyn());
+@@ -199,6 +203,33 @@ impl LinkerService {
+             None
+         };
+ 
++        let conductor_links = if let Some((dna, path)) = &config.native_conductor {
++            let store = AcceptanceStore::open(
++                path,
++                identity.signing_key().clone(),
++                std::time::Duration::from_secs(86_400),
++            )
++            .map_err(|e| LinkerError::Internal(format!("Native acceptance store: {e}")))?;
++            let links = ConductorLinks::new(
++                Arc::new(store),
++                gateway_kitsune.clone().expect("Kitsune configured"),
++                dht_query.clone().expect("DHT queries configured"),
++                temp_op_store.clone().expect("publish buffer configured"),
++                auth_store
++                    .clone()
++                    .expect("native auth configuration checked"),
++                dna.clone(),
++            );
++            links
++                .reload_retained_ops()
++                .await
++                .map_err(|e| LinkerError::Internal(format!("Reload native custody: {e}")))?;
++            let _ = conductor_links_slot.set(links.clone());
++            Some(links)
++        } else {
++            None
++        };
++
+         let app_state = AppState {
+             configuration: config,
+             agent_proxy,
+@@ -208,6 +239,7 @@ impl LinkerService {
+             temp_op_store,
+             dht_query,
+             auth_store,
++            conductor_links,
+         };
+ 
+         Ok(Self {
+@@ -217,6 +249,11 @@ impl LinkerService {
+         })
+     }
+ 
++    #[cfg(test)]
++    pub(crate) fn into_test_state(self) -> AppState {
++        self.app_state
++    }
++
+     /// Run the service, including registration heartbeat loop if configured.
+     ///
+     /// The `shutdown_rx` channel is used to coordinate graceful shutdown:
+@@ -292,6 +329,15 @@ impl LinkerService {
+ /// deployments even when DHT action signatures are valid: integrity validation
+ /// happens on the authority and must not be bypassed.
+ fn check_security_configuration(address: IpAddr, config: &Configuration) -> LinkerResult<()> {
++    if config.native_conductor.is_some()
++        && (!address.is_loopback()
++            || !config.auth_enabled()
++            || !matches!(config.session_store, SessionStoreConfig::Sqlite { .. }))
++    {
++        return Err(LinkerError::Internal(
++            "Native conductor requires authenticated SQLite configuration and a loopback listener behind TLS".into(),
++        ));
++    }
+     if config.admin_secret.as_deref() == Some("") {
+         return Err(LinkerError::Internal(
+             "Empty admin secret is forbidden".into(),
+diff --git a/src/temp_op_store.rs b/src/temp_op_store.rs
+index c323dee..6c6035c 100644
+--- a/src/temp_op_store.rs
++++ b/src/temp_op_store.rs
+@@ -60,8 +60,8 @@ struct StoredOpRecord {
+     _op_id: OpId,
+     /// The raw op data (msgpack-encoded DhtOp).
+     op_data: Bytes,
+-    /// When this op was stored.
+-    stored_at: Instant,
++    /// When this op may be dropped.
++    expires_at: Instant,
+     /// Creation timestamp from the op.
+     _created_at: Timestamp,
+ }
+@@ -156,6 +156,16 @@ impl TempOpStoreHandle {
+     ///
+     /// The computed OpId on success.
+     pub async fn store_op(&self, op_bytes: Bytes) -> Result<OpId, String> {
++        self.insert(op_bytes, OP_TTL).await
++    }
++
++    /// Keep an op the linker has durably accepted fetchable for `keep_for`,
++    /// rather than the publish buffer's usual TTL.
++    pub async fn retain_op(&self, op_bytes: Bytes, keep_for: Duration) -> Result<OpId, String> {
++        self.insert(op_bytes, keep_for).await
++    }
++
++    async fn insert(&self, op_bytes: Bytes, keep_for: Duration) -> Result<OpId, String> {
+         // Decode the DhtOp to get its hash and basis
+         let op: DhtOp = decode(&op_bytes).map_err(|e| format!("Failed to decode DhtOp: {e}"))?;
+ 
+@@ -183,16 +193,28 @@ impl TempOpStoreHandle {
+         let record = StoredOpRecord {
+             _op_id: op_id.clone(),
+             op_data: op_bytes,
+-            stored_at: Instant::now(),
++            expires_at: Instant::now() + keep_for,
+             _created_at: created_at,
+         };
+ 
+         let mut lock = self.inner.write().await;
+-        lock.ops.insert(op_id.clone(), record);
+-        lock.by_basis
+-            .entry(basis.clone())
+-            .or_default()
+-            .push(op_id.clone());
++        // Storing an op again only ever extends how long it is kept.
++        let is_new = match lock.ops.get_mut(&op_id) {
++            Some(existing) => {
++                existing.expires_at = existing.expires_at.max(record.expires_at);
++                false
++            }
++            None => {
++                lock.ops.insert(op_id.clone(), record);
++                true
++            }
++        };
++        if is_new {
++            lock.by_basis
++                .entry(basis.clone())
++                .or_default()
++                .push(op_id.clone());
++        }
+ 
+         debug!(
+             op_id = %op_id,
+@@ -252,8 +274,7 @@ impl TempOpStoreInner {
+     /// Remove expired ops (and their by-basis index entries).
+     fn cleanup_expired(&mut self) {
+         let now = Instant::now();
+-        self.ops
+-            .retain(|_, record| now.duration_since(record.stored_at) < OP_TTL);
++        self.ops.retain(|_, record| record.expires_at > now);
+ 
+         let ops = &self.ops;
+         self.by_basis.retain(|_, op_ids| {
+@@ -491,7 +512,7 @@ mod tests {
+             StoredOpRecord {
+                 _op_id: expired_op_id.clone(),
+                 op_data: Bytes::from_static(&[1, 2, 3]),
+-                stored_at: Instant::now() - Duration::from_secs(120), // 2 minutes ago
++                expires_at: Instant::now() - Duration::from_secs(60), // expired a minute ago
+                 _created_at: K2Timestamp::from_micros(0),
+             },
+         );
+@@ -503,7 +524,7 @@ mod tests {
+             StoredOpRecord {
+                 _op_id: fresh_op_id.clone(),
+                 op_data: Bytes::from_static(&[4, 5, 6]),
+-                stored_at: Instant::now(),
++                expires_at: Instant::now() + Duration::from_secs(60),
+                 _created_at: K2Timestamp::from_micros(0),
+             },
+         );
