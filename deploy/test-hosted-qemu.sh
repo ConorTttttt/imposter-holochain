@@ -89,7 +89,8 @@ CFG
   scp -F "$work/ssh.conf" "$(command -v node)" candidate:acceptance/tools/node
   scp -F "$work/ssh.conf" "$RUNNER_TEMP/geckodriver" candidate:acceptance/runtime/geckodriver
   guest "sudo apt-get update && sudo apt-get install -y jq libnss3-tools pulseaudio pulseaudio-utils unzip time && \
-    $guest_environment $workspace/tools/node $workspace/hwc/node_modules/playwright/cli.js install-deps chromium"
+    $guest_environment $workspace/tools/node $workspace/hwc/node_modules/playwright/cli.js install-deps chromium firefox && \
+    $workspace/firefox/firefox --headless --version"
   trap collect EXIT
   guest "$guest_environment bash $workspace/installer-checks/deploy/test-installed-multiplayer.sh prepare $workspace/hwc"
   guest 'cat ~/acceptance/input.env' | while IFS= read -r line; do

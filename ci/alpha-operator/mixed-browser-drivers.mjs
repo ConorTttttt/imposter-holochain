@@ -71,6 +71,7 @@ export async function launchFirefox(config, profile) {
       prefs: {
         'extensions.webextensions.keepStorageOnUninstall': true,
         'extensions.webextensions.keepUuidOnUninstall': true,
+        ...(config.softwareFirefox ? {'gfx.webrender.software': true, 'layers.acceleration.disabled': true} : {}),
         ...(config.voiceFixture ? {
           'media.navigator.streams.fake': true,
           'media.navigator.permission.disabled': true,

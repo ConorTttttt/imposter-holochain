@@ -197,7 +197,7 @@ jq --arg path "$work/firefox-extension" --arg dna "$(jq -er .game.dna_hash "$bun
   '. + {firefoxExtension:$path, dna:$dna, host:$host, seed:$seed, hwcEvidence:$evidence,
         acceptanceSuite:$suite, sabotageFixture:($suite == "sabotage")}
    | if $audio then .voiceFixture = $tone else . end
-   | if $scenario == "reboot" then . + {terminalEvidence:$terminal, terminalForceTurn:true} else . end' \
+   | if $scenario == "reboot" then . + {terminalEvidence:$terminal, terminalForceTurn:true, softwareFirefox:true} else . end' \
    "$work/browsers.json" > "$work/round.json"
 
 sudo python3 -I "$runner" network "$evidence/network.json" &
@@ -210,6 +210,10 @@ wait "$network_probe" || readiness_status=$?
 test "$readiness_status" = 0
 children=()
 trap 'if (( ${#children[@]} )); then kill "${children[@]}" 2>/dev/null || true; fi' EXIT
+if [[ $scenario == reboot ]]; then
+  export XDG_RUNTIME_DIR="$work/xdg-runtime" XDG_CACHE_HOME="$work/xdg-cache"
+  mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CACHE_HOME"
+fi
 if "$audio"; then
   PYTHONPATH="$PWD/ci/alpha-operator" python3 - "$work/tone.wav" <<'PY'
 import runpy
@@ -246,6 +250,20 @@ resource_sampler=$!
 children+=("$resource_sampler")
 wait "$browser_runner" || browser_status=$?
 wait "$resource_sampler"
+if (( browser_status != 0 )); then
+  python3 - "$work/geckodriver.local.log" "$evidence/firefox-startup.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+log = Path(sys.argv[1]).read_text(errors="replace").lower()
+Path(sys.argv[2]).write_text(json.dumps({
+    "missingLibrary": "error while loading shared libraries" in log or "couldn't load xpcom" in log,
+    "processExited": "process unexpectedly closed" in log or "process exited" in log,
+    "marionetteStarted": "marionette enabled" in log or "marionette listening" in log,
+    "sandboxWarning": "sandbox" in log,
+}, indent=2) + "\n")
+PY
+fi
 for role in native gateway relay; do
   systemctl show "$unit-$role.service" --property=MemoryPeak,CPUUsageNSec > "$evidence/$role-resources.txt"
 done

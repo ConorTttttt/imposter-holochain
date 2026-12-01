@@ -497,7 +497,13 @@ async function main(config, command) {
     browsers.push(await launchChromium(config, config.profiles[1]));
     if (firstChromiumGuestOnly) return;
     browsers.push(await launchChromium(config, config.profiles[2]));
-    browsers.push(await launchFirefox(config, config.profiles[3]));
+    try {
+      browsers.push(await launchFirefox(config, config.profiles[3]));
+    } catch (error) {
+      if (config.installedRunner)
+        throw new AcceptanceFailure(error.message === 'FIREFOX_CERTIFICATE_TRUST' ? error.message : 'FIREFOX_WEBDRIVER_OR_EXTENSION_STARTUP');
+      throw error;
+    }
     if (config.acceptanceSuite === 'combined') browsers.push(await launchChromium(config, config.profiles[4]));
   });
   let preinstalled;
