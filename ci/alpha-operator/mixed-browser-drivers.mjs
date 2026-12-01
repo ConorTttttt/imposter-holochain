@@ -118,24 +118,30 @@ export async function launchFirefox(config, profile) {
       },
       async approveSite() {
         const original = await call('GET', '/window');
-        const stop = Date.now() + 20000;
+        const stop = Date.now() + 30000;
+        let prompted;
         try {
           do {
-            for (const handle of await call('GET', '/window/handles')) {
+            const handles = await call('GET', '/window/handles');
+            if (prompted && !handles.includes(prompted)) return;
+            for (const handle of prompted ? [] : handles) {
               if (handle === original) continue;
               await call('POST', '/window', {handle});
               if (!/^moz-extension:\/\/[^/]+\/popup\/authorize\.html\b/.test(await call('GET', '/url'))) continue;
-              const approved = await call('POST', '/execute/sync', {args: [], script: `
-                const button = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === 'Approve');
-                if (!button) return false;
+              const clicked = await call('POST', '/execute/sync', {args: [], script: `
+                const button = document.getElementById('approve-btn');
+                if (!button?.getClientRects().length || button.disabled) return false;
                 setTimeout(() => button.click(), 0);
                 return true;
               `});
-              if (approved) return;
+              if (clicked) {
+                prompted = handle;
+                break;
+              }
             }
             await delay(200);
           } while (Date.now() < stop);
-          throw Error('Firefox site approval popup did not become ready');
+          throw Error('Firefox site approval was not confirmed by popup closure');
         } finally {
           await call('POST', '/window', {handle: original});
         }
