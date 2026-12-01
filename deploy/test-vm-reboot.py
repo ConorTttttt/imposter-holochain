@@ -71,6 +71,7 @@ def main():
     run("systemd-detect-virt", "--vm")
     current = capture(args.instance)
     if args.operation == "before":
+        os.umask(0o077)
         with args.report.open("x") as report:
             json.dump(current, report, indent=2, sort_keys=True)
         print("Captured public identities and release evidence before reboot.")

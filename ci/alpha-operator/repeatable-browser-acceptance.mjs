@@ -81,7 +81,8 @@ function matchesRoster(snapshot, agents) {
 }
 
 export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, step, until, restart, reconnect,
-  interruptRelay, fourPlayer = false, voice = null, installedStage = null, recordMeasurement}) {
+  interruptRelay, fourPlayer = false, voice = null, installedStage = null, recordMeasurement,
+  storedMatch = null, storeMatch}) {
   const [, guestA, guestB] = browsers;
   let host = browsers[0], firefox = browsers[3];
   const seatCount = fourPlayer ? 4 : 3;
@@ -124,6 +125,42 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     await waitRoster(browser, lobby, roster);
     await until(async () => await text(browser, 'active-code') === code);
     return joinAction;
+  }
+
+  if (storedMatch) {
+    const {lobby, code, commit, result, roster} = storedMatch;
+    await step('POST_REBOOT_TERMINAL_NATIVE_RESULT', async () => {
+      assert.deepEqual(storedMatch.agents, agents);
+      assert.equal(storedMatch.dna, dna);
+      assert.match(lobby, actionCode);
+      assert.match(commit, actionCode);
+      for (const index of [0, 1, 3]) {
+        const browser = browsers[index];
+        await typeCode(browser, code);
+        await uiAction(browser, 'reopen-lobby', 'reopen');
+        await until(async () => {
+          const snapshot = await state(browser, lobby);
+          const view = await exactView(browser, lobby, commit);
+          assert.equal(hash(snapshot.me), agents[index]);
+          assert.equal(snapshot.code, code);
+          assert.equal(snapshot.phase, 'ended');
+          assert.deepEqual(snapshot.result, result);
+          assert.equal(hash(view.lobby_action), lobby);
+          assert.equal(hash(view.role_commit_action), commit);
+          assert.deepEqual(view.seats.map(seat => hash(seat.agent)), roster);
+          return view.phase === 'ended';
+        });
+      }
+    });
+    await step('POST_REBOOT_INDEPENDENT_NEW_LOBBY', async () => {
+      const fresh = await uiAction(host, 'new-game', 'new');
+      const snapshot = await waitRoster(host, fresh, [0]);
+      assert.notEqual(fresh, lobby);
+      assert.notEqual(snapshot.code, code);
+      assert.equal(snapshot.result, null);
+      assert.equal(snapshot.roles_dealt, false);
+    });
+    return;
   }
 
   async function play(prefix, lobby, memberIndexes, duringPlay, previousMeeting = null) {
@@ -261,10 +298,11 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
     await step('INSTALLED_CHROMIUM_GUEST_JOINED', () => join(1, lobby, code, [0, 1]));
     if (installedStage === 'lobby') return;
     await step('INSTALLED_FIREFOX_GUEST_JOINED', () => join(3, lobby, code, [0, 1, 3]));
-    const {final} = await play('INSTALLED_GAME', lobby, [0, 1, 3]);
+    const {commit, final} = await play('INSTALLED_GAME', lobby, [0, 1, 3]);
     await step('INSTALLED_THREE_PLAYER_TERMINAL_RESULT', async () => {
       for (const row of final) assert.deepEqual(row, final[0]);
     });
+    storeMatch?.({dna, lobby, code, commit, agents, result: final[0].result, roster: final[0].roster});
     return;
   }
 

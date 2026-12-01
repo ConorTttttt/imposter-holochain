@@ -50,4 +50,27 @@ Choose `preflight` to stop after the minimal coordinator reads. Choose `lobby` t
 
 After `round` passes, choose `kills` to exercise the four-player native kill, report, sabotage and ghost flows. Then choose `matrix` for the eight complete acceptance suites, each on a fresh installed server. Use `voice` for direct media and `voice-four` for forced TURN. The two media suites check decoded audio, increasing RTP counters and the selected ICE candidate types. The hosted TURN suites use a local documentation-range address so the installer’s coturn peer restrictions stay active.
 
-For an operating-system reboot test, provision a separate Ubuntu 24.04 x86-64 VM with a persistent disk and a disposable address. For an initial lab allocation, use 4 vCPUs, 16 GiB RAM and a 64 GiB disk if the VM also builds the release and runs the browsers. These are starting allocations for measurement. Put the installer under a new instance name, use an approved relay with a trusted TLS chain, and keep browser profiles and state on persistent private storage. If using remote setup, bind a test-only SSH key through the environment’s secure credential store. Run the existing [VM reboot capture](../deploy/test-vm-reboot.py) around an actual reboot and record the exact completed native game separately. Reopen the same profiles to verify terminal history, a new game, and fresh TURN audio after reboot. The hosted runner evidence covers the installed services during its job lifetime.
+For an operating-system reboot test, provision a separate Ubuntu 24.04 x86-64 VM with a persistent disk and a disposable address. Use a QEMU/KVM host with `/dev/kvm` or an isolated cloud VM. For an initial lab allocation, use 4 vCPUs, 16 GiB RAM and a 64 GiB disk if the VM also builds the release and runs the browsers. These are starting allocations for measurement.
+
+On a QEMU/KVM host, use a verified Ubuntu Noble cloud image as the read-only backing image. Create a new writable overlay with `qemu-img create -f qcow2 -F qcow2 -b /absolute/noble-server-cloudimg-amd64.img candidate.qcow2 64G`. Use `cloud-localds` to prepare a seed with a test-only SSH public key, then boot `candidate.qcow2` with that seed. Bind SSH forwarding to the hypervisor’s loopback address if you need it, and supply the test private key through the execution environment’s secure credential binding. Keep the overlay and browser profiles on private persistent storage for the two boots.
+
+Install under a new instance name using the [quickstart](server-quickstart.md) and an approved bootstrap and relay with a trusted TLS chain. Enable the reviewed coturn configuration in the candidate plan before installation. Prepare the [mixed-browser operator configuration](browser-unified-release.md) for four persistent profiles, then run the harness inside the VM. The terminal evidence file stays private and contains the exact Lobby action, RoleCommit, native result and participant identities.
+
+```bash
+export IMPOSTER_DISPOSABLE_UBUNTU=1
+python3 ci/alpha-operator/mixed-browser-run.py operator --config operator.json \
+  --round --record-terminal ./private-match.json --report ./before-browser.json
+sudo --preserve-env=IMPOSTER_DISPOSABLE_UBUNTU python3 deploy/test-vm-reboot.py before candidate ./private-vm.json
+sudo systemctl reboot
+```
+
+After the VM returns, start the local browser drivers again and use the same configuration and profiles.
+
+```bash
+export IMPOSTER_DISPOSABLE_UBUNTU=1
+sudo --preserve-env=IMPOSTER_DISPOSABLE_UBUNTU python3 deploy/test-vm-reboot.py after candidate ./private-vm.json
+python3 ci/alpha-operator/mixed-browser-run.py operator --config operator.json \
+  --verify-terminal ./private-match.json --report ./after-browser.json
+```
+
+The browser verification reopens the original Lobby in each participating profile, checks the exact saved native result, and creates a new host Lobby. Confirm a fresh authenticated TURN allocation and capture decoded audio and increasing RTP counters on relay candidates after reboot. Keep only anonymous results in the workflow artifacts.

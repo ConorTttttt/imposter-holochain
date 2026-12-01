@@ -439,8 +439,18 @@ def operator(args, scratch, report, verified):
         "hwc": str(hwc), "chromiumExtension": str(chrome),
         "firefoxExtension": str(firefox),
     }
+    command = "round" if args.round else "preflight"
+    if args.record_terminal or args.verify_terminal:
+        gate("DISPOSABLE_VM_REQUIRED", os.environ.get("IMPOSTER_DISPOSABLE_UBUNTU") == "1"
+             and subprocess.run(["systemd-detect-virt", "--vm"], stdout=subprocess.DEVNULL).returncode == 0)
+        if args.verify_terminal:
+            gate("PRIVATE_TERMINAL_EVIDENCE_REQUIRED", private(args.verify_terminal)
+                 and not args.verify_terminal.is_symlink())
+            command = "history"
+        terminal = args.record_terminal or args.verify_terminal
+        config["terminalEvidence"] = str(terminal.absolute())
     with lock_profiles(profiles):
-        launch("round" if args.round else "preflight", config_with_release(config, manifest), scratch, report)
+        launch(command, config_with_release(config, manifest), scratch, report)
 
 
 def run_operator(args):
@@ -475,7 +485,8 @@ def run_operator(args):
                     outcome["failure"] = code
             except (OSError, TypeError, ValueError, KeyError, AttributeError):
                 failure = "OPERATOR_BROWSER_EVIDENCE_INVALID"
-        expected = "ROUND_VERIFIED" if args.round else "PREFLIGHT_VERIFIED"
+        expected = ("TERMINAL_HISTORY_VERIFIED" if args.verify_terminal else
+                    "ROUND_VERIFIED" if args.round else "PREFLIGHT_VERIFIED")
         if failure or outcome["status"] != expected:
             outcome.setdefault("failure", failure or "OPERATOR_BROWSER_EVIDENCE_MISSING")
             outcome["status"] = "FAILED"
@@ -501,11 +512,16 @@ def main():
     live.add_argument("--config", type=Path, required=True)
     live.add_argument("--report", type=Path, required=True)
     live.add_argument("--round", action="store_true")
+    history = live.add_mutually_exclusive_group()
+    history.add_argument("--record-terminal", type=Path, help="Save private evidence from a new three-player round")
+    history.add_argument("--verify-terminal", type=Path, help="Reopen the same native match after a VM reboot")
     tool = sub.add_parser("native")
     tool.add_argument("operation", choices=["init-native", "run-native", "wait-native"])
     tool.add_argument("release", type=Path)
     tool.add_argument("state", type=Path)
     args = parser.parse_args()
+    if args.mode == "operator" and ((args.record_terminal and not args.round) or (args.verify_terminal and args.round)):
+        parser.error("Use --record-terminal with --round, or --verify-terminal by itself")
     if args.mode == "native":
         native(args.operation, args.release, args.state)
         return

@@ -25,6 +25,7 @@ resource_snapshot() {
     nproc | sed 's/^/logical_cpus=/'
     awk '/^(MemTotal|MemAvailable|SwapTotal):/ {print}' /proc/meminfo
     df -B1 --output=size,used,avail /srv /nix "$RUNNER_TEMP" | sed '1d'
+    if [[ -c /dev/kvm ]]; then printf 'kvm_device=present\n'; else printf 'kvm_device=absent\n'; fi
   } > "$evidence/$1-resources.txt"
 }
 

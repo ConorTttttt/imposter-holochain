@@ -469,7 +469,7 @@ async function main(config, command) {
     writeFileSync(config.hostFile, key + '\n', {mode: 0o600, flag: 'wx'});
     return;
   }
-  requireCheck(['preflight', 'round', 'lobby'].includes(command));
+  requireCheck(['preflight', 'round', 'lobby', 'history'].includes(command));
   const fixture = config.mode === 'fixture';
   if (fixture) await step('NATIVE_MOVEMENT_RELAY_READY', () => startFixtureRelay(config));
   const profileLabels = ['CHROMIUM_HOST', 'CHROMIUM_GUEST_A', 'CHROMIUM_GUEST_B', 'FIREFOX_GUEST'];
@@ -545,7 +545,7 @@ async function main(config, command) {
       db.close();
     }
   });
-  if (!fixture) {
+  if (!fixture && command !== 'history') {
     const selections = await step('OPERATOR_MINIMAL_COORDINATOR_READ', () =>
       Promise.all(browsers.map(browser => game(browser, 'get_selected_browser_lobby'))));
     await step('OPERATOR_UNUSED_HOST_BOUND_DEPLOYMENT', async () => {
@@ -555,6 +555,15 @@ async function main(config, command) {
     });
   }
   if (command !== 'preflight') {
+    const bootId = config.terminalEvidence && readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    let storedMatch;
+    if (command === 'history') {
+      await step('DIFFERENT_KERNEL_BOOT', async () => {
+        requireCheck(config.mode === 'operator' && config.terminalEvidence);
+        storedMatch = JSON.parse(readFileSync(config.terminalEvidence, 'utf8'));
+        requireCheck(/^[a-f0-9-]{36}$/.test(storedMatch.bootId) && bootId !== storedMatch.bootId);
+      });
+    }
     const accept = config.acceptanceSuite === 'combined'
       ? (await import('./browser-complete-acceptance.mjs')).acceptCompleteBrowserGameplay
       : ['kills', 'map'].includes(config.acceptanceSuite)
@@ -564,7 +573,12 @@ async function main(config, command) {
       : acceptRepeatableBrowserLobbies;
     const checks = {
       agents, browsers, dna: config.dna, step, until,
-      installedStage: config.installedRunner && !config.acceptanceSuite ? command : null,
+      installedStage: (config.installedRunner && !config.acceptanceSuite) || config.terminalEvidence ? command : null,
+      storedMatch,
+      storeMatch: config.terminalEvidence && command === 'round' ? match => {
+        writeFileSync(config.terminalEvidence, JSON.stringify({...match, bootId}, null, 2) + '\n',
+          {mode: 0o600, flag: 'wx'});
+      } : null,
       recordMeasurement(name, value) {
         report.measurements ??= {};
         report.measurements[name] = value;
@@ -619,7 +633,7 @@ async function main(config, command) {
     }
     await accept(checks);
   }
-  report.status = command === 'lobby' ? 'LOBBY_VERIFIED' : command === 'round'
+  report.status = command === 'history' ? 'TERMINAL_HISTORY_VERIFIED' : command === 'lobby' ? 'LOBBY_VERIFIED' : command === 'round'
     ? {sabotage: 'SABOTAGE_ROUNDS_VERIFIED', 'four-player': 'FOUR_PLAYER_ROUND_VERIFIED',
       unified: 'REPEATABLE_ROUNDS_VERIFIED', kills: 'KILL_ROUNDS_VERIFIED', map: 'MEDBAY_ROUND_VERIFIED',
       combined: 'COMPLETE_ROUNDS_VERIFIED', voice: 'THREE_PLAYER_VOICE_VERIFIED', 'voice-four': 'FOUR_PLAYER_VOICE_VERIFIED'}[config.acceptanceSuite] ?? 'ROUND_VERIFIED'
