@@ -2,60 +2,97 @@
 
 ## Add a candidate to an existing Ubuntu/Tailscale server
 
-Use Ubuntu 24.04 x86-64, systemd, and at least 4 GiB free. This example creates `/mnt/holochain/imposter-candidate` and uses two HTTPS ports on the server’s existing Tailscale name. It leaves the instance at `/mnt/holochain/imposter-server` in service. Run the commands from an administrator’s shell on the server. Your tailnet policy must allow players to reach the two candidate ports.
+Use Ubuntu 24.04 x86-64 with systemd, Tailscale, Git, Python 3 and at least 4 GiB free on the instance filesystem. Run these commands from an administrator’s Bash shell. They select the verified installer revision, put the candidate in `/mnt/holochain/imposter-candidate` and use separate ports from the deployment at `/mnt/holochain/imposter-server`. Allow candidate HTTPS ports 8443 and 8444 in the tailnet policy. [Release record](private-browser-alpha.md)
 
 ```bash
+set -euo pipefail
+umask 077
 git clone https://github.com/ConorTttttt/imposter-holochain.git imposter-installer
 cd imposter-installer
-git checkout --detach ff6f4bbfa5387a4954bba2ecaf19c9b920282033
+installer_revision=123b94521cffc8243304b590649367e7076b420a
+git checkout --detach "$installer_revision"
+test "$(git rev-parse HEAD)" = "$installer_revision"
+installer_dir=$PWD
+candidate_cli() {
+  sudo /usr/bin/python3 -I "$installer_dir/deploy/imposter-server" "$@"
+}
+
 tail_ip=$(tailscale ip -4)
 tail_name=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
-printf '%s %s\n' "$tail_ip" "$tail_name"
 sudo ss -ltnp '( sport = :443 or sport = :8443 or sport = :8444 or sport = :18095 or sport = :18096 or sport = :34675 or sport = :34677 )'
 ```
 
-Use another pair of HTTPS ports if 8443 or 8444 is occupied. Use four unused backend ports. Git, Python 3, and a running Tailscale client are needed to enter these commands. The installer preflights the remaining Ubuntu packages, including Caddy, OpenSSL, Nix and optional coturn, and installs the pinned Node/npm and Holochain toolchains. Set the two endpoints below to your approved Kitsune bootstrap and relay URLs.
+Port 443 appears in the listing to identify the existing listener. If any of the six candidate ports are occupied, choose unused ports in the plan below and use the corresponding HTTPS ports in the tailnet policy. The installer dry run checks the instance registration and port bindings. Choose **operator-approved** native HTTPS bootstrap and relay URLs before continuing. The candidate frontend CA covers the two browser origins. The pinned native Iroh relay clients use embedded WebPKI roots, so the relay must present a full, hostname-valid chain to one of those roots. Native bootstrap HTTPS and browser HTTPS have their own trust settings. The hosted test endpoint is approved for the disposable workflow. [Native endpoint and trust requirements](private-browser-alpha.md#native-network-and-certificate-trust)
 
 ```bash
+read -r -p 'Approved native bootstrap HTTPS URL: ' bootstrap_url
+read -r -p 'Approved native relay HTTPS URL: ' relay_url
 plan="$PWD/imposter-candidate.json"
-python3 - "$tail_ip" "$tail_name" "$plan" <<'PY'
+python3 - "$tail_ip" "$tail_name" "$bootstrap_url" "$relay_url" "$plan" <<'PYTHON'
 import json
 import sys
 from pathlib import Path
 
-ip, name, output = sys.argv[1:]
-if not ip or not name:
-    raise SystemExit("Tailscale must supply both a tailnet IPv4 address and a MagicDNS name")
+ip, name, bootstrap, relay, output = sys.argv[1:]
+if not all((ip, name, bootstrap, relay)):
+    raise SystemExit("Tailscale IPv4, MagicDNS name and approved native endpoints are required")
 plan = json.loads(Path("deploy/config.example.json").read_text())
 plan.update(name="candidate", directory="/mnt/holochain/imposter-candidate",
             mode="tailscale", bind=ip, tls="internal",
             frontend_origin=f"https://{name}:8443", gateway_origin=f"https://{name}:8444",
-            ports={"gateway": 18096, "movement": 18095, "native_a": 34675, "native_b": 34677})
+            bootstrap_url=bootstrap, relay_url=relay,
+            revision="8dc851efeaefe6103b6aa256749bc1aa96b48730",
+            ports={"gateway": 18096, "movement": 18095, "native_a": 34675, "native_b": 34677},
+            voice=True, turn=None)
 Path(output).write_text(json.dumps(plan, indent=2) + "\n")
-PY
-${EDITOR:-nano} "$plan"
-sudo bash deploy/install.sh --config "$plan" --dry-run
+PYTHON
+candidate_cli install --config "$plan" --dry-run
 ```
 
-Acquire and verify the original gateway ZIP using the command in [Gateway artifact](#gateway-artifact). Put it at `$PWD/reviewed-gateway.zip`. Then start setup and export the candidate’s public CA.
+Review the dry run before applying it, including any shared Ubuntu packages it needs to install. Acquire the [reviewed gateway ZIP](#gateway-artifact) as `$PWD/reviewed-gateway.zip`. Then start the candidate and export its public CA.
 
 ```bash
-sudo bash deploy/install.sh --config "$plan" --yes --gateway-archive "$PWD/reviewed-gateway.zip"
-sudo imposter-server ca --instance candidate --output "$PWD/candidate-ca.crt"
+gateway_zip="$PWD/reviewed-gateway.zip"
+printf '%s  %s\n' b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36 "$gateway_zip" | sha256sum --check
+candidate_cli install --config "$plan" --yes --gateway-archive "$gateway_zip"
+candidate_cli ca --instance candidate --output "$PWD/candidate-ca.crt"
 ```
 
-Trust that CA on the browser device, open the printed setup URL, and [enrol a dedicated host Chromium profile](#2-enrol-the-genuine-host-browser). Save the complete signed line as `host-proof.txt` on the server. Resume using the same candidate registration.
+Trust the candidate CA on the browser device. Open the printed URL and [enrol a dedicated host Chromium profile](#2-enrol-the-genuine-host-browser) using the candidate’s verified HWC ZIP. Paste the full signed proof when prompted below. Return to the same profile and choose **Install and connect** after the installer finishes.
 
 ```bash
-sudo imposter-server install --instance candidate --host-proof-file "$PWD/host-proof.txt" \
-  --gateway-archive "$PWD/reviewed-gateway.zip"
-sudo imposter-server doctor --instance candidate --json
-sudo imposter-server invite --instance candidate
-sudo imposter-server admit --instance candidate --agent "$PLAYER_PUBLIC_KEY"
-sudo imposter-server backup --instance candidate
+read -rs -p 'Paste the complete signed host proof: ' host_proof
+printf '\n'
+test -n "$host_proof"
+printf '%s\n' "$host_proof" > "$PWD/host-proof.txt"
+unset host_proof
+candidate_cli install --instance candidate --host-proof-file "$PWD/host-proof.txt" --gateway-archive "$gateway_zip"
+rm -- "$PWD/host-proof.txt"
+candidate_cli status --instance candidate --json
+candidate_cli doctor --instance candidate --json
+candidate_cli invite --instance candidate
+sudo sha256sum /mnt/holochain/imposter-candidate/active/package/release-manifest.json
 ```
 
-Return to the enrolled Chromium profile and choose **Install and connect**. For voice, check signalling in `doctor`, then use two admitted profiles to verify audio and the selected ICE candidates. A compatible update establishes the prior release that `sudo imposter-server rollback --instance candidate` can restore. [Voice diagnostics](browser-proximity-voice.md) · [Management and rollback](server-management.md) · [Backup recovery](server-backup-and-recovery.md)
+Share the setup URL printed by `invite`, the CA and the extension instructions. After setup, **Open lobby** leads to `https://<tailnet-hostname>:8443/browser-demo.html` with the example frontend port. Use a separate genuine Chromium or supported Firefox Desktop profile per player. Each player approves the candidate origin in HWC and sends you the public key from the setup page. Repeat the following for each player, then have the player choose **Install and connect**.
+
+```bash
+read -r -p 'Player HWC public key: ' player_public_key
+candidate_cli admit --instance candidate --agent "$player_public_key"
+candidate_cli admission-status --instance candidate --agent "$player_public_key"
+```
+
+This plan enables direct voice. Grant microphone access and use two admitted profiles to verify received audio and increasing RTP statistics on the selected ICE pair. Configure dedicated TURN only for a topology that can use the reviewed TURN peer policy. Tailnet addresses fall outside that policy. [Voice checks](browser-proximity-voice.md) · [TURN configuration](server-management.md#optional-ice-and-turn)
+
+After the demonstration, run the cold backup during a maintenance window. Keep its archive and digest in protected storage and preserve the host browser profile separately.
+
+```bash
+candidate_cli backup --instance candidate
+```
+
+If native gameplay stalls, check `candidate_cli logs --instance candidate --service native`. To revert a compatible candidate update, run `candidate_cli rollback --instance candidate`. To withdraw the first candidate, run `candidate_cli stop --instance candidate` and return players to the existing deployment.
+
+[Management and rollback](server-management.md) · [Backup recovery](server-backup-and-recovery.md) · [Troubleshooting](server-troubleshooting.md)
 
 ## Other Ubuntu deployments
 
@@ -81,7 +118,7 @@ For trusted TLS using your own certificate, set `"tls": "files"` and provide `"c
 
 ## 1. Start the installer
 
-Run from the reviewed installer checkout.
+Run from installer commit `123b94521cffc8243304b590649367e7076b420a`. The candidate checkout steps above select and verify it.
 
 ```bash
 sudo bash deploy/install.sh --dry-run

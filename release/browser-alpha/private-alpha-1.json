@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "release": "private-browser-alpha-1",
+  "source": {
+    "gameplay": {
+      "commit": "8dc851efeaefe6103b6aa256749bc1aa96b48730",
+      "branch": "integration/browser-complete-gameplay",
+      "draft_pr": 19,
+      "freeze_confirmation_request_comment_id": 7308149383,
+      "explicit_freeze_confirmation": "pending"
+    },
+    "installer": {
+      "commit": "123b94521cffc8243304b590649367e7076b420a",
+      "branch": "feature/automated-server-deployment",
+      "draft_pr": 22
+    },
+    "native_game_base_commit": "0f7b17592e682a7b7d77e9346528cba69a096cdc",
+    "native_patches_from": "gameplay.commit",
+    "hwc_commit": "0c391226e78769d44ccb4661881ed8998b15f903",
+    "hwc_chromium_version": "0.1.0",
+    "hwc_firefox_desktop_version": "0.1.0",
+    "node_version": "v22.22.0",
+    "holochain_version": "0.7.0",
+    "native_locks": {
+      "holonix": "ffcc7c63b4b87dde16a69247775639b49c5778b1",
+      "holochain": "84cdce7d4df17b95189324d5cecc3f1bfd5db30f",
+      "kitsune2": "585151a32f4937c210873ced5aac94503b908d9d"
+    }
+  },
+  "game_wasm_sha256": {
+    "game.wasm": "0ef56c0d732275d7c23331fd9e8d85e0c535f4b40b88e529cb55400db4e0b4fa",
+    "game_integrity.wasm": "e9571f5da8bbb442c66c9e46ed9251896281ec2d35bda240deb33a746b7073cb"
+  },
+  "gateway": {
+    "platform": "linux-x86_64",
+    "build_gameplay_commit": "30e10d7c027f770a8e6af39df4055aa58b3a1922",
+    "build_run_id": 46264168762,
+    "build_artifact_id": 15311312957,
+    "archive_sha256": "b083ad43c9e2c92b9c1b46dfde4533a855fb9808f4a77d6522a6bc2e4ce7ee36",
+    "source_archive_sha256": "baea55688c5d8f8e28d3efb2c9d9be34176bb0c6518855fbcb976fcd53c71999",
+    "cargo_lock_sha256": "41c7be523762c47472075f0a6d0a7197bff68492a755d0427e4580b6df1f3b14",
+    "build_pins": {
+      "upstream_commit": "cab242d32c988fe5e4e9fd06ebc82ed043541aa2",
+      "recipe_commit": "293563649f7fd18a6bc2e0d1426c31132bf2b8c7",
+      "overlay_sha256": "2b8f95aec48f9affbeddc8ed12954051a6de446394c2a7ea2821f2767b9dcf11",
+      "source_tree": "1d51b4dcecbcbf580d1c220f1b383fa3479c41d5",
+      "rust_version": "1.96.1",
+      "sha256": "529c7514401d82d2c67e288636f3ac656e28a18d447fe2c78c8f03b218177e5f"
+    },
+    "staged_release": {
+      "tag_name": "browser-complete-gateway-b083ad43",
+      "asset_name": "reviewed-gateway-b083ad43.zip",
+      "asset_id": 814312360,
+      "checksum_asset_id": 814312358,
+      "target_commit": "8dc851efeaefe6103b6aa256749bc1aa96b48730",
+      "publication": "draft_pending_repository_owner_approval"
+    }
+  },
+  "operator_package": {
+    "manifest": "release-manifest.json",
+    "manifest_schema_version": 1,
+    "identity_provenance": "OPERATOR_SUPPLIED_PUBLIC_INPUT",
+    "release_commit_from": "gameplay.commit",
+    "host_binding": "Genuine Chromium HWC signature over the origin-bound challenge, followed by verification of the enrolled public key and saved network seed in the package",
+    "required_verification": [
+      "Complete browser gateway provenance and executable checksum",
+      "Exact host public key, seed, DNA hash, DNA and hApp bundle SHA-256",
+      "Both reviewed extension ZIPs, full file inventory and SHA256SUMS",
+      "Independently recorded archive and manifest SHA-256 for an imported package"
+    ]
+  },
+  "evidence": {
+    "gameplay_control": {
+      "run_id": 46326383506,
+      "passed_suites": 8,
+      "artifact_id": 15336628212,
+      "artifact_sha256": "fbb9b08d5b41fdea49d23dc2a4194fa8d9f8a1f31e2ed4dca1670b11ef58f561",
+      "identity_provenance": "EPHEMERAL_CI_ONLY"
+    },
+    "original_installed_matrix": {
+      "run_id": 46604082032,
+      "installer_commit": "8ed8718e9a9c5b20bd3f6add7e8fed8c8e795aa8",
+      "initial_passes": [
+        "unified",
+        "four-player",
+        "kills",
+        "map",
+        "voice-four",
+        "combined"
+      ],
+      "targeted_passes": [
+        {
+          "suite": "sabotage",
+          "run_id": 46605127467,
+          "artifact_id": 15465759094,
+          "installer_commit": "388db60631cd45ca7158c39f062af2d424be033f"
+        },
+        {
+          "suite": "voice",
+          "run_id": 46607153077,
+          "artifact_id": 15466668737,
+          "installer_commit": "f9a1b6ac6c6b5c4ab787679178b332b5cbd7b235"
+        }
+      ]
+    },
+    "final_installer_matrix": {
+      "run_id": 46626273408,
+      "installer_commit": "123b94521cffc8243304b590649367e7076b420a",
+      "attempt_1": {
+        "result": "failed",
+        "passed_artifact_ids": {
+          "four-player": 15476746429,
+          "kills": 15476836468,
+          "sabotage": 15477676580,
+          "map": 15476925134,
+          "voice": 15479290433,
+          "voice-four": 15475224436,
+          "combined": 15478190236
+        },
+        "failed_suite": "unified",
+        "failed_job_id": 142568728572,
+        "failed_artifact_id": 15475064326,
+        "failed_stage": "OPERATOR_UNUSED_HOST_BOUND_DEPLOYMENT",
+        "wasm_errors_in_attached_workers": 0,
+        "failed_artifact_sha256": "f8c8ad9d61f9e827a3296066aa48249272822ed6b2fa67dff0ef4128887de832"
+      },
+      "attempt_2": {
+        "result": "passed",
+        "retry_scope": "failed jobs only",
+        "passed_suite": "unified",
+        "job_id": 142656524292,
+        "artifact_id": 15491266137,
+        "artifact_sha256": "4cf78bcd74aef99443f50ea026c13eee80f53746009f5965dcd01087cc8915e5"
+      },
+      "conclusion": "all_eight_suites_passed_across_two_attempts"
+    },
+    "native_lobby_and_readiness": {
+      "run_id": 46600593186,
+      "artifact_id": 15464345639,
+      "publication_to_guest_retrieval_seconds": 4.113
+    },
+    "native_roles_and_three_player": {
+      "run_id": 46601442544,
+      "artifact_id": 15464915716
+    },
+    "native_four_player": {
+      "run_id": 46602673425,
+      "artifact_id": 15464538708
+    },
+    "actual_vm_reboot": {
+      "run_id": 46607044352,
+      "artifact_id": 15466677888,
+      "installer_commit": "f9a1b6ac6c6b5c4ab787679178b332b5cbd7b235",
+      "verified": [
+        "changed kernel boot ID",
+        "systemd recovery",
+        "persistent native and gateway identities",
+        "persistent player admissions",
+        "exact terminal native result",
+        "independent new Lobby",
+        "fresh authenticated TURN allocation",
+        "decoded relayed audio and growing RTP counters"
+      ]
+    }
+  },
+  "known_limitations": [
+    "Historical HWC WASM instantiation failure remained unexplained and did not reproduce in the staged investigation.",
+    "Native Iroh relay requires a hostname-valid full certificate chain trusted by its embedded WebPKI roots.",
+    "Stock Firefox Desktop must allow loading the verified unsigned HWC add-on.",
+    "The private Tailscale example uses direct voice. The reviewed TURN peer policy excludes tailnet addresses.",
+    "Operator endpoints, host binding and real demonstration remain specific to the candidate installation."
+  ]
+}
