@@ -251,7 +251,15 @@ export async function acceptRepeatableBrowserLobbies({agents, browsers, dna, ste
       const eject = prefix === 'GAME_2';
       const target = eject ? (await state(players[caller], lobby)).my_seat : null;
       await step(prefix + '_EMERGENCY_BUTTON', () => callEmergencyMeeting(players[caller], fixtureNames[caller], until));
-      await checkChat(players, until, prefix + ' meeting');
+      await step(prefix + '_EXACT_NATIVE_MEETING_CHAT', async () => {
+        const activeMeeting = async browser => {
+          const snapshot = await state(browser, lobby);
+          return snapshot.phase === 'meeting' && hash(snapshot.active_meeting.meeting);
+        };
+        const meeting = await until(() => activeMeeting(players[caller]));
+        await Promise.all(players.map(browser => until(async () => await activeMeeting(browser) === meeting)));
+        await checkChat(players, until, prefix + ' meeting', 'Meeting chat');
+      });
       if (previousMeeting) {
         await denied(players[0], 'browser_resolve_meeting', {lobby: raw(lobby), ballot: raw(previousMeeting)},
           /exact current meeting/i);
